@@ -22,6 +22,7 @@ import {
   type AgentIdentity,
   type EngineResolver,
   type InboxChat,
+  type ReplyEmail,
 } from "./agent"
 
 interface BaseSource {
@@ -35,7 +36,7 @@ interface BaseSource {
 export interface LocalInboxSource extends BaseSource {
   engine: EngineResolver
   /** See `AgentHandlerOptions.replyEmail`. */
-  replyEmail?: boolean
+  replyEmail?: ReplyEmail
 }
 
 /** Another app's agent API, mounted with `createAgentHandler` + `bearerAuth`. */

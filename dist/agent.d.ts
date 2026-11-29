@@ -50,12 +50,15 @@ export interface AgentHandlerOptions {
     agentName?: (identity: AgentIdentity) => string;
     /**
      * Whether visitors who have left get replies by email. Default: whether the
-     * engine has `sendReplyNotification`. Set it if the host emails them itself.
+     * engine has `sendReplyNotification`. Set it if the host emails them itself,
+     * or has those emails switched off; a function is asked on each request. While
+     * false, closing a chat doesn't email its unreceived replies either.
      */
-    replyEmail?: boolean;
+    replyEmail?: ReplyEmail;
     /** Longest reply accepted. Default 4000. */
     maxMessageLength?: number;
 }
+export type ReplyEmail = boolean | (() => boolean | Promise<boolean>);
 /** Header an inbox uses to tell a remote source who is replying. */
 export declare const AGENT_NAME_HEADER = "x-outercom-agent";
 export declare const STATUS_ERROR: string;
@@ -75,7 +78,7 @@ export declare function bearerAuth(secret: string | undefined): (req: Request) =
 export declare function createAgentHandler(getEngine: EngineResolver, options: AgentHandlerOptions): (req: Request) => Promise<Response>;
 export interface AgentActionContext {
     authorName?: string;
-    replyEmail?: boolean;
+    replyEmail?: ReplyEmail;
     maxMessageLength?: number;
 }
 export interface AgentActionResult {

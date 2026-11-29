@@ -60,12 +60,16 @@ export interface AgentHandlerOptions {
   agentName?: (identity: AgentIdentity) => string
   /**
    * Whether visitors who have left get replies by email. Default: whether the
-   * engine has `sendReplyNotification`. Set it if the host emails them itself.
+   * engine has `sendReplyNotification`. Set it if the host emails them itself,
+   * or has those emails switched off; a function is asked on each request. While
+   * false, closing a chat doesn't email its unreceived replies either.
    */
-  replyEmail?: boolean
+  replyEmail?: ReplyEmail
   /** Longest reply accepted. Default 4000. */
   maxMessageLength?: number
 }
+
+export type ReplyEmail = boolean | (() => boolean | Promise<boolean>)
 
 /** Header an inbox uses to tell a remote source who is replying. */
 export const AGENT_NAME_HEADER = "x-outercom-agent"
@@ -141,7 +145,7 @@ export function createAgentHandler(
 
 export interface AgentActionContext {
   authorName?: string
-  replyEmail?: boolean
+  replyEmail?: ReplyEmail
   maxMessageLength?: number
 }
 
@@ -159,7 +163,10 @@ export async function runAgentAction(
   body: Record<string, unknown>,
   ctx: AgentActionContext = {}
 ): Promise<AgentActionResult> {
-  const replyEmail = ctx.replyEmail ?? engine.hasReplyEmail
+  const canEmail = async () =>
+    typeof ctx.replyEmail === "function"
+      ? await ctx.replyEmail()
+      : (ctx.replyEmail ?? engine.hasReplyEmail)
   try {
     if (body.action === "list") {
       const status = parseStatus(body.status)
@@ -172,7 +179,7 @@ export async function runAgentAction(
       return ok({
         items: page.items.map(toInboxChat),
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-        replyEmail,
+        replyEmail: await canEmail(),
       })
     }
 
@@ -184,7 +191,7 @@ export async function runAgentAction(
 
     if (body.action === "read") {
       const { session, messages } = await engine.getConversation(sessionId)
-      return ok({ chat: toDetail(session), messages, replyEmail })
+      return ok({ chat: toDetail(session), messages, replyEmail: await canEmail() })
     }
 
     if (body.action === "reply") {
@@ -203,7 +210,10 @@ export async function runAgentAction(
     if (typeof sendTranscript !== "boolean") return fail(400, "sendTranscript must be a boolean")
     // closeSession ignores unknown ids, so check first to answer 404.
     await engine.getConversation(sessionId)
-    await engine.closeSession(sessionId, { sendTranscript })
+    await engine.closeSession(sessionId, {
+      sendTranscript,
+      emailUnseen: await canEmail(),
+    })
     return ok({ ok: true })
   } catch (err) {
     if (err instanceof ChatSessionNotFound) return fail(404, "session not found")

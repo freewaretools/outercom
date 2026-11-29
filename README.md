@@ -202,6 +202,10 @@ lets its holder act as the visitor, so don't log it.
 | `{ action: "reply", sessionId, text }` | `{ message, mirrored }` |
 | `{ action: "close", sessionId, sendTranscript? }` | `{ ok: true }` |
 
+Closing without a transcript emails any staff replies a departed visitor never
+received, unless `replyEmail` is false. `replyEmail` can be a function if your
+reply emails can be switched off while the app runs.
+
 The inbox backend takes the same actions, plus a `source` id on `read`, `reply`
 and `close`. Its `list` returns `{ items, sources, nextCursor? }`: each item has
 a `source`, and a source that is down is reported in `sources` without failing

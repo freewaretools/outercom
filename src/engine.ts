@@ -80,6 +80,9 @@ const DEFAULT_ACTIVE_WITHIN_MS = 10 * 60_000
  */
 const SLOW_CALL_MS = 5_000
 
+/** A visitor whose widget checked in this recently will fetch replies itself. */
+const PRESENT_WITHIN_MS = 10_000
+
 /** Cap on the per-process "topic already unlocked" memo. */
 const MAX_ENSURED_THREADS = 10_000
 
@@ -179,7 +182,7 @@ export class ChatEngine {
     // Closed while the reply was being saved: the widget may never fetch it.
     // Runs alongside the copy below, so the two time limits don't add up.
     const email =
-      session.status === "closed" ? this.emailClosedReply(session, message) : undefined
+      session.status === "closed" ? this.emailClosedReply(session, [message]) : undefined
 
     let mirrored: boolean | null = null
     if (this.transport && session.threadId != null) {
@@ -347,7 +350,7 @@ export class ChatEngine {
     if (!open) {
       // A finished chat stays finished: the widget has stopped checking for
       // replies, so email this one instead.
-      const email = await this.emailClosedReply({ ...session, status: "closed" }, message)
+      const email = await this.emailClosedReply({ ...session, status: "closed" }, [message])
       const to = esc(session.visitor.email)
       const notice = {
         sent: `📧 <b>This chat is closed</b>, so that reply was emailed to ${to}.`,
@@ -432,10 +435,15 @@ export class ChatEngine {
   /**
    * End a chat. Emails the transcript unless `sendTranscript: false` (e.g. when
    * an agent is tidying away a stale chat).
+   *
+   * When no transcript goes, staff replies a departed visitor never received are
+   * emailed through `sendReplyNotification`, since {@link flushUnseen} skips
+   * closed chats. `emailUnseen: false` stops that (a host with reply emails
+   * switched off).
    */
   async closeSession(
     sessionId: string,
-    opts: { sendTranscript?: boolean } = {}
+    opts: { sendTranscript?: boolean; emailUnseen?: boolean } = {}
   ): Promise<void> {
     const session = await this.storage.getSession(sessionId)
     if (!session) return
@@ -446,13 +454,21 @@ export class ChatEngine {
     await this.storage.updateSession(sessionId, { status: "closed" })
 
     // Email the transcript once, on the transition to closed.
+    let transcriptSent = false
     if (!alreadyClosed && this.sendTranscript && opts.sendTranscript !== false) {
       try {
         const messages = await this.storage.getMessages(sessionId)
         await this.sendTranscript(session, messages)
+        transcriptSent = true
       } catch (err) {
         console.error("[chatkit] transcript on close failed:", err)
       }
+    }
+    if (!alreadyClosed && !transcriptSent && opts.emailUnseen !== false) {
+      // Never at the cost of finishing the close.
+      await this.emailUndelivered(session).catch((err) =>
+        console.error("[chatkit] could not email unreceived replies:", err)
+      )
     }
 
     // Only on the transition to closed — re-closing an already-closed chat has
@@ -622,18 +638,43 @@ export class ChatEngine {
   }
 
   /**
+   * A chat is closing: email the staff replies its visitor left without getting.
+   * `session` is as it was before closing.
+   */
+  private async emailUndelivered(session: ChatSession): Promise<void> {
+    if (!this.sendReplyNotification) return
+    const seenAt = session.lastSeenAt ?? 0
+    if (Date.now() - seenAt < PRESENT_WITHIN_MS) return
+    const replies = await this.storage.getMessages(session.id, {
+      after: Math.max(seenAt, session.notifiedAt ?? 0),
+      roles: ["agent"],
+    })
+    if (replies.length === 0) return
+    const email = await this.emailClosedReply({ ...session, status: "closed" }, replies)
+    if (email === "sent") return
+    await this.mirror(
+      session,
+      `⚠️ <b>Closed with replies the visitor hasn't received.</b> ` +
+        (email === "pending" ? "The email to " : "Email them at ") +
+        esc(session.visitor.email) +
+        (email === "pending" ? " is taking a while and isn't confirmed." : "."),
+      { revive: false }
+    )
+  }
+
+  /**
    * Email a reply to a closed chat, waiting no longer than the transport copy
    * does. `"pending"`: the mailer is still working on it.
    */
   private async emailClosedReply(
     session: ChatSession,
-    message: ChatMessage
+    replies: ChatMessage[]
   ): Promise<"sent" | "pending" | "unsent"> {
     const notify = this.sendReplyNotification
     if (!notify) return "unsent"
     const send = (async () => {
       try {
-        await notify(session, [message])
+        await notify(session, replies)
       } catch (err) {
         console.error("[chatkit] reply to a closed chat was not emailed:", err)
         return "unsent" as const

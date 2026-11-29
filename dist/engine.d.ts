@@ -154,9 +154,15 @@ export declare class ChatEngine {
     /**
      * End a chat. Emails the transcript unless `sendTranscript: false` (e.g. when
      * an agent is tidying away a stale chat).
+     *
+     * When no transcript goes, staff replies a departed visitor never received are
+     * emailed through `sendReplyNotification`, since {@link flushUnseen} skips
+     * closed chats. `emailUnseen: false` stops that (a host with reply emails
+     * switched off).
      */
     closeSession(sessionId: string, opts?: {
         sendTranscript?: boolean;
+        emailUnseen?: boolean;
     }): Promise<void>;
     /** Find or create the transport thread for a new chat. Null if that failed. */
     private openThread;
@@ -195,6 +201,11 @@ export declare class ChatEngine {
      * Mutates `session` in place so the caller's AI branch sees the new status.
      */
     private maybeResumeAi;
+    /**
+     * A chat is closing: email the staff replies its visitor left without getting.
+     * `session` is as it was before closing.
+     */
+    private emailUndelivered;
     /**
      * Email a reply to a closed chat, waiting no longer than the transport copy
      * does. `"pending"`: the mailer is still working on it.

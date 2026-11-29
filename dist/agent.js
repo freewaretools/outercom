@@ -91,7 +91,9 @@ export function createAgentHandler(getEngine, options) {
  * authenticated the request.
  */
 export async function runAgentAction(engine, body, ctx = {}) {
-    const replyEmail = ctx.replyEmail ?? engine.hasReplyEmail;
+    const canEmail = async () => typeof ctx.replyEmail === "function"
+        ? await ctx.replyEmail()
+        : (ctx.replyEmail ?? engine.hasReplyEmail);
     try {
         if (body.action === "list") {
             const status = parseStatus(body.status);
@@ -105,7 +107,7 @@ export async function runAgentAction(engine, body, ctx = {}) {
             return ok({
                 items: page.items.map(toInboxChat),
                 ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-                replyEmail,
+                replyEmail: await canEmail(),
             });
         }
         if (body.action !== "read" && body.action !== "reply" && body.action !== "close") {
@@ -116,7 +118,7 @@ export async function runAgentAction(engine, body, ctx = {}) {
             return fail(400, "sessionId required");
         if (body.action === "read") {
             const { session, messages } = await engine.getConversation(sessionId);
-            return ok({ chat: toDetail(session), messages, replyEmail });
+            return ok({ chat: toDetail(session), messages, replyEmail: await canEmail() });
         }
         if (body.action === "reply") {
             const { text } = body;
@@ -136,7 +138,10 @@ export async function runAgentAction(engine, body, ctx = {}) {
             return fail(400, "sendTranscript must be a boolean");
         // closeSession ignores unknown ids, so check first to answer 404.
         await engine.getConversation(sessionId);
-        await engine.closeSession(sessionId, { sendTranscript });
+        await engine.closeSession(sessionId, {
+            sendTranscript,
+            emailUnseen: await canEmail(),
+        });
         return ok({ ok: true });
     }
     catch (err) {

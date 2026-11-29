@@ -5,6 +5,19 @@ All notable changes to `@freewaretools/outercom`.
 This project adheres to [Semantic Versioning](https://semver.org/). While the
 major version is `0`, breaking changes ship in minor releases.
 
+## [0.10.1] - 2026-11-29
+
+### Fixed
+
+- A staff reply to a visitor who had left was never emailed if the chat was
+  closed without a transcript before the next `flushUnseen`. `closeSession` now
+  emails those replies. Pass `emailUnseen: false` to stop it.
+- `replyEmail` can be a function, for hosts whose reply emails can be switched
+  off while running. While it is false the inbox doesn't promise an email, and
+  closing from the agent API sends none.
+- Reply and transcript emails keep a message's line breaks.
+- The email for a closed chat offers a new chat, not a reply to the ended one.
+
 ## [0.10.0] - 2026-11-29
 
 ### Added
