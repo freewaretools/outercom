@@ -58,6 +58,7 @@ export interface AgentHandlerOptions {
 }
 /** Header an inbox uses to tell a remote source who is replying. */
 export declare const AGENT_NAME_HEADER = "x-outercom-agent";
+export declare const STATUS_ERROR: string;
 /**
  * Waiting on a person: handed to the team, and the visitor has written since the
  * last reply from a person. A chat the AI is handling is not waiting, including
@@ -91,3 +92,5 @@ export declare function isJson(req: Request): boolean;
 export declare function readBody(req: Request): Promise<Record<string, unknown> | null>;
 export declare function json(data: unknown, status?: number): Response;
 export declare function clampLimit(raw: unknown): number;
+/** undefined = no filter, null = invalid. */
+export declare function parseStatus(raw: unknown): ChatStatus[] | undefined | null;

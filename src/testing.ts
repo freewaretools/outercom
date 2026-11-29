@@ -88,6 +88,10 @@ export async function checkChatStorage(storage: ChatStorage): Promise<void> {
   const idle = (await storage.getSessionsIdleSince(Date.now() - 30_000)).map((s) => s.id)
   check(idle.includes(older.id), "getSessionsIdleSince includes an idle session")
   check(!idle.includes(newer.id), "getSessionsIdleSince excludes a recently seen session")
+  await storage.updateSession(older.id, { status: "closed" })
+  const stillIdle = (await storage.getSessionsIdleSince(Date.now() - 30_000)).map((s) => s.id)
+  check(!stillIdle.includes(older.id), "getSessionsIdleSince excludes a closed session")
+  await storage.updateSession(older.id, { status: "live" })
 
   if (!storage.listSessions) return
 

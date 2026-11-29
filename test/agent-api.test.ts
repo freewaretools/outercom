@@ -109,6 +109,10 @@ test("agent API rejects bad input", async () => {
   assert.equal(await status({ action: "reply", sessionId: id, text: "  " }), 400)
   assert.equal(await status({ action: "reply", sessionId: id, text: "x".repeat(4001) }), 400)
   assert.equal(await status({ action: "list", status: ["open"] }), 400)
+  for (const sendTranscript of ["false", 0, null]) {
+    assert.equal(await status({ action: "close", sessionId: id, sendTranscript }), 400)
+  }
+  assert.equal((await engine.getConversation(id)).session.status, "live")
   assert.equal((await handler(new Request("https://x.example/a", { headers: bearer }))).status, 405)
   for (const type of ["text/plain", "application/jsonp"]) {
     const res = await handler(post({ action: "list" }, { ...bearer, "content-type": type }))
@@ -202,6 +206,37 @@ test("one source being down leaves the others usable", async (t) => {
     ok: false,
     error: "source unavailable",
   })
+})
+
+test("one source answering 400 does not fail the whole list", async () => {
+  const { handler } = await twoSources({
+    fetch: async () => new Response('{"error":"unknown action"}', { status: 400 }),
+  })
+  const res = await call(handler, post({ action: "list" }))
+  assert.equal(res.status, 200)
+  assert.equal(res.data.items.length, 2)
+  assert.equal(res.data.sources[1].error, "unknown action")
+})
+
+test("a source down on the first page is retried by the next one", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const remote = newEngine()
+  const id = await chat(remote, "later")
+  const remoteHandler = agentFor(remote)
+  let down = true
+  const { handler } = await twoSources({
+    fetch: async (url, init) => {
+      if (down) throw new Error("timeout")
+      return remoteHandler(new Request(url as string, init))
+    },
+  })
+  const first = await call(handler, post({ action: "list", limit: 1 }))
+  down = false
+  const second = await call(
+    handler,
+    post({ action: "list", limit: 1, cursor: first.data.nextCursor })
+  )
+  assert.ok(second.data.items.some((i: { id: string }) => i.id === id))
 })
 
 test("a source rejecting the secret is not reported as the user being signed out", async () => {

@@ -71,6 +71,7 @@ export interface AgentHandlerOptions {
 export const AGENT_NAME_HEADER = "x-outercom-agent"
 
 const STATUSES: ChatStatus[] = ["ai", "live", "closed"]
+export const STATUS_ERROR = "status must be a list of: " + STATUSES.join(", ")
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200
 const DEFAULT_MAX_LEN = 4000
@@ -162,7 +163,7 @@ export async function runAgentAction(
   try {
     if (body.action === "list") {
       const status = parseStatus(body.status)
-      if (status === null) return fail(400, "status must be a list of: " + STATUSES.join(", "))
+      if (status === null) return fail(400, STATUS_ERROR)
       const page = await engine.listSessions({
         limit: clampLimit(body.limit),
         ...(status ? { status } : {}),
@@ -197,9 +198,12 @@ export async function runAgentAction(
       return ok({ ...result })
     }
 
-    // close: closeSession ignores unknown ids, so check first to answer 404.
+    const { sendTranscript = true } = body
+    // It decides whether the visitor is emailed, so don't guess at "false" or 0.
+    if (typeof sendTranscript !== "boolean") return fail(400, "sendTranscript must be a boolean")
+    // closeSession ignores unknown ids, so check first to answer 404.
     await engine.getConversation(sessionId)
-    await engine.closeSession(sessionId, { sendTranscript: body.sendTranscript !== false })
+    await engine.closeSession(sessionId, { sendTranscript })
     return ok({ ok: true })
   } catch (err) {
     if (err instanceof ChatSessionNotFound) return fail(404, "session not found")
@@ -239,7 +243,7 @@ export function clampLimit(raw: unknown): number {
 }
 
 /** undefined = no filter, null = invalid. */
-function parseStatus(raw: unknown): ChatStatus[] | undefined | null {
+export function parseStatus(raw: unknown): ChatStatus[] | undefined | null {
   if (raw === undefined) return undefined
   if (!Array.isArray(raw) || raw.length === 0) return null
   return raw.every((s) => STATUSES.includes(s as ChatStatus)) ? (raw as ChatStatus[]) : null

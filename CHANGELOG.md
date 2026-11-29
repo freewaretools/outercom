@@ -36,6 +36,9 @@ behaviour, apart from the fix below.
 - An AI reply, escalation or error that arrived after a person had replied, or
   after the chat closed, was still posted, and could set a closed chat back to
   live. It is now dropped.
+- A reply typed in the transport thread of a closed chat set it back to live. The
+  chat now stays closed and the thread is told the visitor may not see the reply.
+  `flushUnseen` no longer emails such a reply.
 
 ## [0.8.0] — 2026-11-10
 

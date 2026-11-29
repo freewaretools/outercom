@@ -6,9 +6,10 @@
  * Same actions as the agent API (see agent.ts), plus:
  *  - `read`, `reply` and `close` take a `source` id;
  *  - `list` merges every source. Items carry `source`, and `sources` reports
- *    which of them answered. `nextCursor` covers all of them.
+ *    which of them answered. `nextCursor` covers all of them. `limit` is per
+ *    source, and only each page is sorted: re-sort when combining pages.
  */
-import { AGENT_NAME_HEADER, clampLimit, isJson, json, readBody, runAgentAction, } from "./agent";
+import { AGENT_NAME_HEADER, clampLimit, isJson, json, parseStatus, readBody, runAgentAction, STATUS_ERROR, } from "./agent";
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** Statuses from a source that describe the request, so staff should see them. */
 const PASSED_THROUGH = new Set([400, 404, 409, 501]);
@@ -47,6 +48,9 @@ export function createInboxHandler(options) {
                 return json({ error: "invalid cursor" }, 400);
             cursors = parsed;
         }
+        // Checked here, so a source answering 400 means that source has a problem.
+        if (parseStatus(body.status) === null)
+            return json({ error: STATUS_ERROR }, 400);
         // With a cursor, only the sources it names have more to give.
         const wanted = [...sources.values()].filter((s) => !cursors || cursors.has(s.id));
         const limit = clampLimit(body.limit);
@@ -60,13 +64,10 @@ export function createInboxHandler(options) {
             }, undefined);
             return { source, cursor, result };
         }));
-        // A bad request fails the same way everywhere; say so rather than "all down".
-        const invalid = results.find((r) => r.result.status === 400);
-        if (invalid)
-            return json(invalid.result.data, 400);
         const items = [];
         const states = [];
         const next = {};
+        const retry = {};
         for (const { source, cursor, result } of results) {
             const data = result.data;
             if (result.status === 200 && Array.isArray(data.items)) {
@@ -77,8 +78,7 @@ export function createInboxHandler(options) {
             }
             else {
                 // Keep its place so "load more" can retry it ("" = from the start).
-                if (cursors)
-                    next[source.id] = cursor ?? "";
+                retry[source.id] = cursor ?? "";
                 states.push({
                     id: source.id,
                     label: source.label,
@@ -87,6 +87,9 @@ export function createInboxHandler(options) {
                 });
             }
         }
+        // On a first page with nothing more to load, the next refresh is the retry.
+        if (cursors || Object.keys(next).length)
+            Object.assign(next, retry);
         const activity = (c) => c.lastMessage?.createdAt ?? c.createdAt;
         items.sort((a, b) => activity(b) - activity(a));
         return json({

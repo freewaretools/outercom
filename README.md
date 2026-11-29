@@ -161,7 +161,10 @@ lets its holder act as the visitor, so don't log it.
 The inbox backend takes the same actions, plus a `source` id on `read`, `reply`
 and `close`. Its `list` returns `{ items, sources, nextCursor? }`: each item has
 a `source`, and a source that is down is reported in `sources` without failing
-the rest. `status` is a list drawn from `ai`, `live`, `closed`. Non-Next hosts
+the rest. `limit` applies to each source, so a merged page can hold more items
+than that. Each page is sorted newest first, but a later page can hold newer chats
+than an earlier one: re-sort the combined list. `status` is a list drawn from
+`ai`, `live`, `closed`. Non-Next hosts
 can use `createAgentHandler` and `createInboxHandler`, which take a `Request`
 and return a `Response`.
 

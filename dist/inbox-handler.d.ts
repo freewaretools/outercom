@@ -6,7 +6,8 @@
  * Same actions as the agent API (see agent.ts), plus:
  *  - `read`, `reply` and `close` take a `source` id;
  *  - `list` merges every source. Items carry `source`, and `sources` reports
- *    which of them answered. `nextCursor` covers all of them.
+ *    which of them answered. `nextCursor` covers all of them. `limit` is per
+ *    source, and only each page is sorted: re-sort when combining pages.
  */
 import { type AgentIdentity, type EngineResolver } from "./agent";
 interface BaseSource {

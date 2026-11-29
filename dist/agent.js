@@ -21,6 +21,7 @@ import { ChatListUnsupported, ChatSessionClosed, ChatSessionNotFound, } from "./
 /** Header an inbox uses to tell a remote source who is replying. */
 export const AGENT_NAME_HEADER = "x-outercom-agent";
 const STATUSES = ["ai", "live", "closed"];
+export const STATUS_ERROR = "status must be a list of: " + STATUSES.join(", ");
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 const DEFAULT_MAX_LEN = 4000;
@@ -95,7 +96,7 @@ export async function runAgentAction(engine, body, ctx = {}) {
         if (body.action === "list") {
             const status = parseStatus(body.status);
             if (status === null)
-                return fail(400, "status must be a list of: " + STATUSES.join(", "));
+                return fail(400, STATUS_ERROR);
             const page = await engine.listSessions({
                 limit: clampLimit(body.limit),
                 ...(status ? { status } : {}),
@@ -129,9 +130,13 @@ export async function runAgentAction(engine, body, ctx = {}) {
             const result = await engine.agentReply(sessionId, text, { authorName });
             return ok({ ...result });
         }
-        // close: closeSession ignores unknown ids, so check first to answer 404.
+        const { sendTranscript = true } = body;
+        // It decides whether the visitor is emailed, so don't guess at "false" or 0.
+        if (typeof sendTranscript !== "boolean")
+            return fail(400, "sendTranscript must be a boolean");
+        // closeSession ignores unknown ids, so check first to answer 404.
         await engine.getConversation(sessionId);
-        await engine.closeSession(sessionId, { sendTranscript: body.sendTranscript !== false });
+        await engine.closeSession(sessionId, { sendTranscript });
         return ok({ ok: true });
     }
     catch (err) {
@@ -171,7 +176,7 @@ export function clampLimit(raw) {
     return Math.min(Math.max(n, 1), MAX_LIMIT);
 }
 /** undefined = no filter, null = invalid. */
-function parseStatus(raw) {
+export function parseStatus(raw) {
     if (raw === undefined)
         return undefined;
     if (!Array.isArray(raw) || raw.length === 0)

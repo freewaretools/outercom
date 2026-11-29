@@ -172,6 +172,94 @@ for (const [name, finish] of [
   })
 }
 
+/** A transport whose sends hang until released. */
+class StalledTransport extends FakeTransport {
+  stall = false
+  private waiting: Array<() => void> = []
+  override async sendMessage(threadId: string, text: string) {
+    if (this.stall) await new Promise<void>((resolve) => this.waiting.push(resolve))
+    return super.sendMessage(threadId, text)
+  }
+  release() {
+    this.stall = false
+    this.waiting.splice(0).forEach((resolve) => resolve())
+  }
+}
+
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+test("the AI stays quiet when a person replies while the visitor's message is relayed", async () => {
+  const transport = new StalledTransport()
+  const engine = new ChatEngine({ storage: new InMemoryStorage(), transport, ai: new FakeAI() })
+  const { sessionId } = await engine.startSession(visitor)
+  await flush()
+  transport.stall = true
+  const pending = engine.handleVisitorMessage(sessionId, "hello")
+  await flush()
+  transport.stall = false
+  await engine.agentReply(sessionId, "I've got this")
+  transport.release()
+
+  assert.deepEqual((await pending).newMessages, [])
+})
+
+test("agentReply answers without waiting on a stalled transport", async (t) => {
+  const transport = new StalledTransport()
+  const engine = new ChatEngine({ storage: new InMemoryStorage(), transport })
+  const { sessionId } = await engine.startSession(visitor)
+  await flush()
+  transport.stall = true
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+
+  const pending = engine.agentReply(sessionId, "hello")
+  await settle()
+  t.mock.timers.tick(5_000)
+
+  assert.equal((await pending).mirrored, false)
+  transport.release()
+})
+
+test("a thread reply to a closed chat leaves it closed and says so", async () => {
+  const transport = new FakeTransport()
+  const engine = new ChatEngine({ storage: new InMemoryStorage(), transport })
+  const { sessionId } = await engine.startSession(visitor)
+  await flush()
+  await engine.closeSession(sessionId)
+  transport.parseUpdate = () => ({ threadId: "1", text: "one more thing" })
+
+  assert.equal(await engine.handleWebhookUpdate({}), true)
+  assert.equal((await engine.getConversation(sessionId)).session.status, "closed")
+  assert.match(transport.sent.at(-1)!.text, /This chat is closed/)
+})
+
+test("a chat closed while an agent reply is saved stays closed", async () => {
+  class ClosesOnAppend extends InMemoryStorage {
+    override async appendMessage(m: Parameters<InMemoryStorage["appendMessage"]>[0]) {
+      await super.appendMessage(m)
+      if (m.role === "agent") await this.updateSession(m.sessionId, { status: "closed" })
+    }
+  }
+  const engine = new ChatEngine({ storage: new ClosesOnAppend() })
+  const { sessionId } = await engine.startSession(visitor)
+  await engine.agentReply(sessionId, "too late")
+  assert.equal((await engine.getConversation(sessionId)).session.status, "closed")
+})
+
+test("the conformance check rejects an idle query that returns closed chats", async () => {
+  class KeepsClosed extends InMemoryStorage {
+    private ids: string[] = []
+    override async createSession(s: Parameters<InMemoryStorage["createSession"]>[0]) {
+      this.ids.push(s.id)
+      await super.createSession(s)
+    }
+    override async getSessionsIdleSince(beforeTs: number) {
+      const all = await Promise.all(this.ids.map((id) => this.getSession(id)))
+      return all.flatMap((s) => (s && (s.lastSeenAt ?? s.createdAt) < beforeTs ? [s] : []))
+    }
+  }
+  await assert.rejects(checkChatStorage(new KeepsClosed()), /excludes a closed session/)
+})
+
 test("an AI failure after the chat closed does not reopen it", async (t) => {
   t.mock.method(console, "error", () => {})
   const ai = new HeldAI()

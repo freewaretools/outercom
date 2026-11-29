@@ -93,7 +93,8 @@ export declare class ChatEngine {
      * transport thread so that stays a complete record.
      *
      * `mirrored` is `null` when there is no thread to copy to, and `false` when
-     * the copy failed. Neither affects delivery to the visitor.
+     * the copy failed or hadn't finished after 5 s (it may still arrive). Neither
+     * affects delivery to the visitor.
      */
     agentReply(sessionId: string, text: string, opts?: {
         authorName?: string;
@@ -192,8 +193,13 @@ export declare class ChatEngine {
      * Mutates `session` in place so the caller's AI branch sees the new status.
      */
     private maybeResumeAi;
-    /** Has a person replied, or the chat closed, since `before` was read? */
+    /**
+     * Is the AI out of this chat: has a person ever replied, or has it closed?
+     * Call it immediately before writing on the AI's behalf.
+     */
     private takenOver;
+    /** Change a chat's status, re-reading it first so a closed chat stays closed. */
+    private setStatusUnlessClosed;
     /** Tell the visitor a person is coming and hand the chat to the agents. */
     private escalate;
     private emit;

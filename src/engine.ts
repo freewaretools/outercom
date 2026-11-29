@@ -71,6 +71,13 @@ const DEFAULT_AI_RESUME_MS = 10 * 60_000
 /** Default recency for a chat to count as active — see `activeWithinMs`. */
 const DEFAULT_ACTIVE_WITHIN_MS = 10 * 60_000
 
+/**
+ * How long {@link ChatEngine.agentReply} waits for the transport copy. Kept well
+ * under the inbox's 10 s source timeout, so a stalled transport can't make a
+ * saved reply look failed (and get sent twice).
+ */
+const AGENT_COPY_TIMEOUT_MS = 5_000
+
 /** Cap on the per-process "topic already unlocked" memo. */
 const MAX_ENSURED_THREADS = 10_000
 
@@ -151,7 +158,8 @@ export class ChatEngine {
    * transport thread so that stays a complete record.
    *
    * `mirrored` is `null` when there is no thread to copy to, and `false` when
-   * the copy failed. Neither affects delivery to the visitor.
+   * the copy failed or hadn't finished after 5 s (it may still arrive). Neither
+   * affects delivery to the visitor.
    */
   async agentReply(
     sessionId: string,
@@ -164,22 +172,19 @@ export class ChatEngine {
     if (!clean) throw new Error("agentReply needs some text")
 
     const message = await this.append(session, "agent", clean, opts.authorName)
-    if (session.status !== "live") {
-      await this.storage.updateSession(sessionId, { status: "live" })
-      session.status = "live"
-    }
+    session.status = (await this.setStatusUnlessClosed(sessionId, "live")) ? "live" : "closed"
     this.emit({ type: "agent_reply", session: { ...session }, message })
 
     let mirrored: boolean | null = null
     if (this.transport && session.threadId != null) {
-      try {
-        await this.ensureThreadOpen(session)
-        const who = esc(opts.authorName || "Support")
-        mirrored = await this.mirror(session, `\u{1F4BB} <b>${who} (web):</b> ${esc(clean)}`)
-      } catch (err) {
-        console.error("[chatkit] could not copy agent reply to the transport:", err)
-        mirrored = false
-      }
+      const who = esc(opts.authorName || "Support")
+      const copy = this.ensureThreadOpen(session)
+        .then(() => this.mirror(session, `\u{1F4BB} <b>${who} (web):</b> ${esc(clean)}`))
+        .catch((err) => {
+          console.error("[chatkit] could not copy agent reply to the transport:", err)
+          return false
+        })
+      mirrored = await within(copy, AGENT_COPY_TIMEOUT_MS, false)
     }
     return { message, mirrored }
   }
@@ -279,19 +284,18 @@ export class ChatEngine {
     await this.maybeResumeAi(session)
 
     if (session.status === "ai" && this.aiEnabled && this.ai) {
-      let history: ChatMessage[] = []
       try {
-        history = await this.storage.getMessages(sessionId)
+        const history = await this.storage.getMessages(sessionId)
         const ai = await this.ai.reply(history, session.visitor)
 
-        if (await this.takenOver(sessionId, history)) {
-          // A person answered or closed the chat while the AI was thinking.
+        if (await this.takenOver(sessionId)) {
+          // A person has answered, or the chat has closed.
         } else if (ai.escalate) {
+          produced.push(await this.escalate(session, ai.reason))
           await this.mirror(
             session,
             `🙋 <b>AI requested a human</b>${ai.reason ? ` — ${esc(ai.reason)}` : ""}`
           )
-          produced.push(await this.escalate(session, ai.reason))
         } else {
           const reply = await this.append(session, "ai", ai.text)
           produced.push(reply)
@@ -299,7 +303,7 @@ export class ChatEngine {
         }
       } catch (err) {
         console.error("[chatkit] AI reply failed, escalating:", err)
-        if (!(await this.takenOver(sessionId, history))) {
+        if (!(await this.takenOver(sessionId))) {
           produced.push(await this.escalate(session, "AI error"))
           await this.mirror(session, `⚠️ <b>AI error — needs a human.</b>`)
         }
@@ -327,10 +331,20 @@ export class ChatEngine {
     }
 
     const message = await this.append(session, "agent", parsed.text, parsed.fromName)
-    if (session.status !== "live") {
-      await this.storage.updateSession(session.id, { status: "live" })
+    const open = await this.setStatusUnlessClosed(session.id, "live")
+    this.emit({
+      type: "agent_reply",
+      session: { ...session, status: open ? "live" : "closed" },
+      message,
+    })
+    if (!open) {
+      // A finished chat stays finished: the widget has stopped checking for replies.
+      await this.mirror(
+        session,
+        `🔒 <b>This chat is closed</b>, so the visitor may not see that reply. Email them at ${esc(session.visitor.email)}.`,
+        { revive: false }
+      )
     }
-    this.emit({ type: "agent_reply", session: { ...session, status: "live" }, message })
     return true
   }
 
@@ -584,6 +598,7 @@ export class ChatEngine {
     const escalatedAt = systems[systems.length - 1].createdAt
     if (Date.now() - escalatedAt < this.aiResumeAfterMs) return
 
+    if (await this.takenOver(session.id)) return
     await this.storage.updateSession(session.id, { status: "ai" })
     session.status = "ai"
     await this.mirror(
@@ -592,24 +607,39 @@ export class ChatEngine {
     )
   }
 
-  /** Has a person replied, or the chat closed, since `before` was read? */
-  private async takenOver(sessionId: string, before: ChatMessage[]): Promise<boolean> {
+  /**
+   * Is the AI out of this chat: has a person ever replied, or has it closed?
+   * Call it immediately before writing on the AI's behalf.
+   */
+  private async takenOver(sessionId: string): Promise<boolean> {
+    const replies = await this.storage.getMessages(sessionId, { roles: ["agent"] })
+    if (replies.length > 0) return true
+    // Read the status last: it is the one that can change under us.
     const session = await this.storage.getSession(sessionId)
-    if (!session || session.status === "closed") return true
-    const known = new Set(before.map((m) => m.id))
-    const now = await this.storage.getMessages(sessionId, { roles: ["agent"] })
-    return now.some((m) => !known.has(m.id))
+    return !session || session.status === "closed"
+  }
+
+  /** Change a chat's status, re-reading it first so a closed chat stays closed. */
+  private async setStatusUnlessClosed(
+    sessionId: string,
+    status: "ai" | "live"
+  ): Promise<boolean> {
+    const session = await this.storage.getSession(sessionId)
+    if (!session || session.status === "closed") return false
+    await this.storage.updateSession(sessionId, { status })
+    return true
   }
 
   /** Tell the visitor a person is coming and hand the chat to the agents. */
   private async escalate(session: ChatSession, reason?: string): Promise<ChatMessage> {
     const note = await this.append(session, "system", this.escalationMessage)
-    await this.storage.updateSession(session.id, { status: "live" })
-    this.emit({
-      type: "escalated",
-      session: { ...session, status: "live" },
-      ...(reason ? { reason } : {}),
-    })
+    if (await this.setStatusUnlessClosed(session.id, "live")) {
+      this.emit({
+        type: "escalated",
+        session: { ...session, status: "live" },
+        ...(reason ? { reason } : {}),
+      })
+    }
     return note
   }
 
@@ -743,6 +773,19 @@ export class ChatSessionNotFound extends Error {
   constructor(public readonly sessionId: string) {
     super(`chat session not found: ${sessionId}`)
     this.name = "ChatSessionNotFound"
+  }
+}
+
+/** `work`'s result, or `fallback` if it takes longer than `ms`. */
+async function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms)
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
