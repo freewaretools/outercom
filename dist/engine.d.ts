@@ -1,9 +1,18 @@
-import type { ChatStorage } from "./storage";
+import type { ChatStorage, ListSessionsOptions, SessionPage } from "./storage";
 import type { ChatTransport } from "./transport";
-import type { AIProvider, ChatMessage, ChatSession, ChatVisitor } from "./types";
+import type { AIProvider, ChatEvent, ChatMessage, ChatSession, ChatVisitor } from "./types";
 export interface ChatEngineOptions {
     storage: ChatStorage;
-    transport: ChatTransport;
+    /**
+     * Where agents are alerted and can reply (e.g. Telegram). Omit it to answer
+     * chats only through {@link ChatEngine.agentReply} (the agent API / inbox).
+     */
+    transport?: ChatTransport;
+    /**
+     * Called as things happen to a chat, so a host can send its own alerts. Best
+     * effort: not awaited, and a throw or rejection is logged and ignored.
+     */
+    onEvent?: (event: ChatEvent) => void | Promise<void>;
     /** Optional first-line AI. Omit (or pass `aiEnabled: false`) for human-only chat. */
     ai?: AIProvider;
     aiEnabled?: boolean;
@@ -48,7 +57,8 @@ export interface ChatEngineOptions {
  */
 export declare class ChatEngine {
     private readonly storage;
-    private readonly transport;
+    private readonly transport?;
+    private readonly onEvent?;
     private readonly ai?;
     private readonly aiEnabled;
     private readonly topicName;
@@ -62,6 +72,35 @@ export declare class ChatEngine {
     private readonly sendTranscript?;
     private readonly sendReplyNotification?;
     constructor(opts: ChatEngineOptions);
+    /** True when the engine can email visitors replies they missed (`flushUnseen`). */
+    get hasReplyEmail(): boolean;
+    /**
+     * Chats for an agent inbox, most recent message first. Throws
+     * {@link ChatListUnsupported} when the storage adapter has no `listSessions`.
+     */
+    listSessions(opts: ListSessionsOptions): Promise<SessionPage>;
+    /**
+     * One chat with all its messages, for an agent. Unlike {@link poll} it does
+     * not mark the visitor as seen.
+     */
+    getConversation(sessionId: string): Promise<{
+        session: ChatSession;
+        messages: ChatMessage[];
+    }>;
+    /**
+     * A reply from a person that didn't come through the transport (web inbox,
+     * API). Takes the chat over from the AI and copies the reply into the
+     * transport thread so that stays a complete record.
+     *
+     * `mirrored` is `null` when there is no thread to copy to, and `false` when
+     * the copy failed. Neither affects delivery to the visitor.
+     */
+    agentReply(sessionId: string, text: string, opts?: {
+        authorName?: string;
+    }): Promise<{
+        message: ChatMessage;
+        mirrored: boolean | null;
+    }>;
     /** Email the visitor a transcript on demand. Returns false if no mailer is wired. */
     emailTranscript(sessionId: string): Promise<boolean>;
     /**
@@ -109,7 +148,15 @@ export declare class ChatEngine {
      * email (the visitor chose to start over, not to wrap up).
      */
     abandonSession(sessionId: string): Promise<void>;
-    closeSession(sessionId: string): Promise<void>;
+    /**
+     * End a chat. Emails the transcript unless `sendTranscript: false` (e.g. when
+     * an agent is tidying away a stale chat).
+     */
+    closeSession(sessionId: string, opts?: {
+        sendTranscript?: boolean;
+    }): Promise<void>;
+    /** Find or create the transport thread for a new chat. Null if that failed. */
+    private openThread;
     /** All sessions on a thread (empty when the storage adapter can't say). */
     private threadSessions;
     /**
@@ -145,6 +192,11 @@ export declare class ChatEngine {
      * Mutates `session` in place so the caller's AI branch sees the new status.
      */
     private maybeResumeAi;
+    /** Has a person replied, or the chat closed, since `before` was read? */
+    private takenOver;
+    /** Tell the visitor a person is coming and hand the chat to the agents. */
+    private escalate;
+    private emit;
     private append;
     /**
      * Relay text into the session's transport thread, healing the thread if it has
@@ -164,6 +216,13 @@ export declare class ChatEngine {
      * off three messages at once would mint three topics.
      */
     private reviveThread;
+}
+export declare class ChatSessionClosed extends Error {
+    readonly sessionId: string;
+    constructor(sessionId: string);
+}
+export declare class ChatListUnsupported extends Error {
+    constructor();
 }
 export declare class ChatSessionNotFound extends Error {
     readonly sessionId: string;

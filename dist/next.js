@@ -9,7 +9,9 @@
  * Uses only the Web `Request`/`Response` APIs, so it isn't tied to Next beyond
  * the file convention.
  */
+import { createAgentHandler } from "./agent";
 import { ChatSessionNotFound } from "./engine";
+import { createInboxHandler } from "./inbox-handler";
 const DEFAULT_SECRET_HEADER = "x-telegram-bot-api-secret-token";
 const DEFAULT_MAX_LEN = 4000;
 export function createChatRoutes(getEngine, options = {}) {
@@ -21,6 +23,24 @@ export function createChatRoutes(getEngine, options = {}) {
         /** POST /api/chat/telegram — inbound transport webhook */
         webhook: { POST: (req) => handleWebhook(getEngine, req, options) },
     };
+}
+/**
+ * The agent API for this app's engine, e.g. at `app/api/chat/agent/route.ts`:
+ *
+ *   export const { POST } = createAgentRoutes(getEngine, {
+ *     authorize: bearerAuth(process.env.CHAT_AGENT_SECRET),
+ *   })
+ */
+export function createAgentRoutes(getEngine, options) {
+    return { POST: createAgentHandler(getEngine, options) };
+}
+/**
+ * The inbox backend, e.g. at `app/api/inbox/route.ts`:
+ *
+ *   export const { POST } = createInboxRoutes({ authorize: staffFromCookie, sources })
+ */
+export function createInboxRoutes(options) {
+    return { POST: createInboxHandler(options) };
 }
 async function handleChat(getEngine, req, options) {
     let body;

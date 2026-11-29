@@ -43,7 +43,7 @@ Visitor ──► ChatWidget ──► /api/chat ──► ChatEngine ──┬�
 | Piece | Interface | Ships | Swap for… |
 |---|---|---|---|
 | Persistence | `ChatStorage` | `InMemoryStorage` (dev only) | a Postgres/Prisma adapter (the host provides one) |
-| Handoff | `ChatTransport` | `TelegramTransport` | `SlackTransport`, `DiscordTransport`, email… |
+| Handoff (optional) | `ChatTransport` | `TelegramTransport` | `SlackTransport`, `DiscordTransport`, email… |
 | First-line AI | `AIProvider` | `AnthropicProvider` (Claude Haiku 4.5) · `LocalProvider` (any OpenAI-compatible server) | any LLM, or omit for human-only |
 
 Thread ids are **opaque strings**, so a transport's native id fits as-is (Telegram `message_thread_id`, Slack `thread_ts`, …).
@@ -93,8 +93,83 @@ import { ChatWidget } from "@freewaretools/outercom/react"
 - **No dead ends** — an escalation that no agent answers within `aiResumeAfterMs` (default 10 min) falls back to the AI, so a visitor is never left in silence. Never fires once a human has replied.
 - **Agent names** — the replying staff member's name is shown on their bubbles.
 - **Transcript email** — auto-sent on close, plus an "Email me a copy" button (`renderTranscript` + a host `sendTranscript` hook).
+- **Agent API**: list, read, reply to and close chats over HTTP; Telegram optional.
 - **Notification sounds** — soft Web-Audio "boop" on incoming replies, with mute toggle + unread dot on the launcher.
 - **Reset/abandon** — visitor reset posts a notice into the topic and closes it, so agents don't reply into a dead chat.
+
+## Answering without Telegram: the agent API and inbox backend
+
+Staff can also read and answer chats over HTTP. `transport` is optional, so a
+project can use this instead of Telegram or alongside it. (With both, a web
+reply is copied into the Telegram topic.) A ready-made inbox screen is not part
+of the package yet.
+
+First add `listSessions` to your storage adapter (no schema change), and check it
+against a test database:
+
+```ts
+import { checkChatStorage } from "@freewaretools/outercom/testing"
+await checkChatStorage(new PrismaChatStorage())
+```
+
+**One site**: the inbox backend sits beside the engine and uses your staff login:
+
+```ts
+// app/api/inbox/route.ts
+import { createInboxRoutes } from "@freewaretools/outercom/next"
+
+export const { POST } = createInboxRoutes({
+  authorize: async () => {
+    const user = await getStaffUser() // your login; null = refused
+    return user ? { name: user.name } : null
+  },
+  sources: [{ id: "site", label: "Website", engine: getEngine }],
+})
+```
+
+**Several sites**: each site exposes the agent API with a shared secret, and one
+app lists them. Secrets stay on the server.
+
+```ts
+// on each site: app/api/chat/agent/route.ts
+import { bearerAuth } from "@freewaretools/outercom"
+import { createAgentRoutes } from "@freewaretools/outercom/next"
+
+export const { POST } = createAgentRoutes(getEngine, {
+  authorize: bearerAuth(process.env.CHAT_AGENT_SECRET),
+})
+
+// on the inbox host
+sources: [{ id: "shop", label: "Shop", url: "http://shop:3000/api/chat/agent", secret: process.env.SHOP_AGENT_SECRET }]
+```
+
+If only the inbox host needs to reach `/api/chat/agent`, block it at your public
+proxy as well.
+
+### HTTP contract
+
+`POST` with a JSON body and `Content-Type: application/json`. Session ids go in the body, never the URL: a session id
+lets its holder act as the visitor, so don't log it.
+
+| Body | Response |
+|---|---|
+| `{ action: "list", status?, limit?, cursor? }` | `{ items, nextCursor?, replyEmail }` |
+| `{ action: "read", sessionId }` | `{ chat, messages, replyEmail }` |
+| `{ action: "reply", sessionId, text }` | `{ message, mirrored }` |
+| `{ action: "close", sessionId, sendTranscript? }` | `{ ok: true }` |
+
+The inbox backend takes the same actions, plus a `source` id on `read`, `reply`
+and `close`. Its `list` returns `{ items, sources, nextCursor? }`: each item has
+a `source`, and a source that is down is reported in `sources` without failing
+the rest. `status` is a list drawn from `ai`, `live`, `closed`. Non-Next hosts
+can use `createAgentHandler` and `createInboxHandler`, which take a `Request`
+and return a `Response`.
+
+`createAgentHandler` is meant for server-to-server use. If a browser calls your
+staff routes with cookies, use `createInboxHandler`, which also checks the origin.
+
+An inbox that sends cookies must be served from the same origin. If your proxy
+rewrites the `Host` header, set `allowedOrigins`.
 
 ## AI: cloud or local
 

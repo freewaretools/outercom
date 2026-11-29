@@ -73,3 +73,23 @@ export interface AIReply {
 export interface AIProvider {
     reply(history: ChatMessage[], visitor: ChatVisitor): Promise<AIReply>;
 }
+/** Something that happened to a chat, passed to the engine's `onEvent` hook. */
+export type ChatEvent = {
+    type: "chat_started";
+    session: ChatSession;
+} | {
+    type: "visitor_message";
+    session: ChatSession;
+    message: ChatMessage;
+} | {
+    type: "escalated";
+    session: ChatSession;
+    reason?: string;
+} | {
+    type: "agent_reply";
+    session: ChatSession;
+    message: ChatMessage;
+} | {
+    type: "closed";
+    session: ChatSession;
+};

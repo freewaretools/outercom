@@ -20,6 +20,7 @@ export class ChatEngine {
         this.reviving = new Map();
         this.storage = opts.storage;
         this.transport = opts.transport;
+        this.onEvent = opts.onEvent;
         this.ai = opts.ai;
         this.aiEnabled = (opts.aiEnabled ?? true) && !!opts.ai;
         this.topicName =
@@ -29,6 +30,62 @@ export class ChatEngine {
         this.activeWithinMs = opts.activeWithinMs ?? DEFAULT_ACTIVE_WITHIN_MS;
         this.sendTranscript = opts.sendTranscript;
         this.sendReplyNotification = opts.sendReplyNotification;
+    }
+    /** True when the engine can email visitors replies they missed (`flushUnseen`). */
+    get hasReplyEmail() {
+        return !!this.sendReplyNotification;
+    }
+    /**
+     * Chats for an agent inbox, most recent message first. Throws
+     * {@link ChatListUnsupported} when the storage adapter has no `listSessions`.
+     */
+    async listSessions(opts) {
+        if (!this.storage.listSessions)
+            throw new ChatListUnsupported();
+        return this.storage.listSessions(opts);
+    }
+    /**
+     * One chat with all its messages, for an agent. Unlike {@link poll} it does
+     * not mark the visitor as seen.
+     */
+    async getConversation(sessionId) {
+        const session = await this.requireSession(sessionId);
+        return { session, messages: await this.storage.getMessages(sessionId) };
+    }
+    /**
+     * A reply from a person that didn't come through the transport (web inbox,
+     * API). Takes the chat over from the AI and copies the reply into the
+     * transport thread so that stays a complete record.
+     *
+     * `mirrored` is `null` when there is no thread to copy to, and `false` when
+     * the copy failed. Neither affects delivery to the visitor.
+     */
+    async agentReply(sessionId, text, opts = {}) {
+        const session = await this.requireSession(sessionId);
+        if (session.status === "closed")
+            throw new ChatSessionClosed(sessionId);
+        const clean = text.trim();
+        if (!clean)
+            throw new Error("agentReply needs some text");
+        const message = await this.append(session, "agent", clean, opts.authorName);
+        if (session.status !== "live") {
+            await this.storage.updateSession(sessionId, { status: "live" });
+            session.status = "live";
+        }
+        this.emit({ type: "agent_reply", session: { ...session }, message });
+        let mirrored = null;
+        if (this.transport && session.threadId != null) {
+            try {
+                await this.ensureThreadOpen(session);
+                const who = esc(opts.authorName || "Support");
+                mirrored = await this.mirror(session, `\u{1F4BB} <b>${who} (web):</b> ${esc(clean)}`);
+            }
+            catch (err) {
+                console.error("[chatkit] could not copy agent reply to the transport:", err);
+                mirrored = false;
+            }
+        }
+        return { message, mirrored };
     }
     /** Email the visitor a transcript on demand. Returns false if no mailer is wired. */
     async emailTranscript(sessionId) {
@@ -55,43 +112,17 @@ export class ChatEngine {
     async startSession(visitor) {
         const id = crypto.randomUUID();
         const now = Date.now();
-        // Reuse one topic per customer email; reopen it if a prior chat closed it.
-        let threadId = await this.storage.getThreadByEmail(visitor.email);
-        let reused = threadId !== null;
-        // Only an explicit `false` means the topic is gone. A transport that predates
-        // the boolean return (or can't tell) yields undefined and is treated as
-        // alive — assuming otherwise would recreate a topic on every return visit.
-        if (threadId !== null &&
-            (await this.transport.reopenTopic(threadId, (await this.threadTitle(threadId)) ?? this.topicName(visitor))) === false) {
-            // The remembered topic has been deleted — fall through and mint a new one
-            // rather than stranding this chat on a dead thread.
-            threadId = null;
-            reused = false;
-        }
-        else if (threadId !== null) {
-            this.markEnsuredOpen(threadId);
-        }
-        if (threadId === null) {
-            try {
-                threadId = await this.transport.createTopic(this.topicName(visitor));
-                this.markEnsuredOpen(threadId); // brand new — can't be locked
-            }
-            catch (err) {
-                // If topic creation fails (misconfigured group/perms), the chat still
-                // works AI-only; agent relay just won't be available until fixed.
-                console.error("[chatkit] could not create transport thread:", err);
-                threadId = null;
-            }
-        }
+        const threadId = this.transport ? await this.openThread(this.transport, visitor) : null;
         const session = {
             id,
             visitor,
-            threadId,
+            threadId: threadId?.id ?? null,
             status: this.aiEnabled ? "ai" : "live",
             createdAt: now,
             updatedAt: now,
         };
         await this.storage.createSession(session);
+        this.emit({ type: "chat_started", session: { ...session } });
         // Post the Telegram intro + handle the opening question in the BACKGROUND so
         // "Start chat" returns immediately. Awaiting these blocked the widget on two
         // Telegram round-trips plus the full AI generation. The widget shows the
@@ -99,7 +130,7 @@ export class ChatEngine {
         void (async () => {
             try {
                 if (threadId != null) {
-                    const header = reused
+                    const header = threadId.reused
                         ? "🔁 <b>Returning visitor — new chat</b>"
                         : "🆕 <b>New chat</b>";
                     const intro = `${header}\n` +
@@ -135,20 +166,23 @@ export class ChatEngine {
         const clean = text.trim();
         if (!clean)
             return { session, newMessages: [] };
-        await this.append(session, "visitor", clean);
+        const incoming = await this.append(session, "visitor", clean);
+        this.emit({ type: "visitor_message", session: { ...session }, message: incoming });
         await this.ensureThreadOpen(session);
         await this.mirror(session, `💬 <b>${esc(session.visitor.name)}:</b> ${esc(clean)}`);
         const produced = [];
         await this.maybeResumeAi(session);
         if (session.status === "ai" && this.aiEnabled && this.ai) {
+            let history = [];
             try {
-                const history = await this.storage.getMessages(sessionId);
+                history = await this.storage.getMessages(sessionId);
                 const ai = await this.ai.reply(history, session.visitor);
-                if (ai.escalate) {
+                if (await this.takenOver(sessionId, history)) {
+                    // A person answered or closed the chat while the AI was thinking.
+                }
+                else if (ai.escalate) {
                     await this.mirror(session, `🙋 <b>AI requested a human</b>${ai.reason ? ` — ${esc(ai.reason)}` : ""}`);
-                    const note = await this.append(session, "system", this.escalationMessage);
-                    produced.push(note);
-                    await this.storage.updateSession(sessionId, { status: "live" });
+                    produced.push(await this.escalate(session, ai.reason));
                 }
                 else {
                     const reply = await this.append(session, "ai", ai.text);
@@ -158,10 +192,10 @@ export class ChatEngine {
             }
             catch (err) {
                 console.error("[chatkit] AI reply failed, escalating:", err);
-                const note = await this.append(session, "system", this.escalationMessage);
-                produced.push(note);
-                await this.storage.updateSession(sessionId, { status: "live" });
-                await this.mirror(session, `⚠️ <b>AI error — needs a human.</b>`);
+                if (!(await this.takenOver(sessionId, history))) {
+                    produced.push(await this.escalate(session, "AI error"));
+                    await this.mirror(session, `⚠️ <b>AI error — needs a human.</b>`);
+                }
             }
         }
         return { session: await this.requireSession(sessionId), newMessages: produced };
@@ -172,7 +206,7 @@ export class ChatEngine {
      * `/close`. Returns true if the update mapped to a known session.
      */
     async handleWebhookUpdate(update) {
-        const parsed = this.transport.parseUpdate(update);
+        const parsed = this.transport?.parseUpdate(update);
         if (!parsed)
             return false;
         const session = await this.storage.getSessionByThread(parsed.threadId);
@@ -182,10 +216,11 @@ export class ChatEngine {
             await this.closeSession(session.id);
             return true;
         }
-        await this.append(session, "agent", parsed.text, parsed.fromName);
+        const message = await this.append(session, "agent", parsed.text, parsed.fromName);
         if (session.status !== "live") {
             await this.storage.updateSession(session.id, { status: "live" });
         }
+        this.emit({ type: "agent_reply", session: { ...session, status: "live" }, message });
         return true;
     }
     /**
@@ -247,9 +282,14 @@ export class ChatEngine {
         // The chat is over; if the topic is already gone there is nothing to save.
         { revive: false });
         await this.storage.updateSession(sessionId, { status: "closed" });
+        this.emit({ type: "closed", session: { ...session, status: "closed" } });
         await this.finishThread(session);
     }
-    async closeSession(sessionId) {
+    /**
+     * End a chat. Emails the transcript unless `sendTranscript: false` (e.g. when
+     * an agent is tidying away a stale chat).
+     */
+    async closeSession(sessionId, opts = {}) {
         const session = await this.storage.getSession(sessionId);
         if (!session)
             return;
@@ -259,7 +299,7 @@ export class ChatEngine {
         }
         await this.storage.updateSession(sessionId, { status: "closed" });
         // Email the transcript once, on the transition to closed.
-        if (!alreadyClosed && this.sendTranscript) {
+        if (!alreadyClosed && this.sendTranscript && opts.sendTranscript !== false) {
             try {
                 const messages = await this.storage.getMessages(sessionId);
                 await this.sendTranscript(session, messages);
@@ -271,10 +311,38 @@ export class ChatEngine {
         // Only on the transition to closed — re-closing an already-closed chat has
         // nothing new to mark (and would otherwise re-mark a topic a newer chat has
         // since reopened).
-        if (!alreadyClosed)
+        if (!alreadyClosed) {
+            this.emit({ type: "closed", session: { ...session, status: "closed" } });
             await this.finishThread(session);
+        }
     }
     // --- internals -----------------------------------------------------------
+    /** Find or create the transport thread for a new chat. Null if that failed. */
+    async openThread(transport, visitor) {
+        // Reuse one topic per customer email; reopen it if a prior chat closed it.
+        const existing = await this.storage.getThreadByEmail(visitor.email);
+        // Only an explicit `false` means the topic is gone. A transport that predates
+        // the boolean return (or can't tell) yields undefined and is treated as
+        // alive — assuming otherwise would recreate a topic on every return visit.
+        if (existing !== null &&
+            (await transport.reopenTopic(existing, (await this.threadTitle(existing)) ?? this.topicName(visitor))) !== false) {
+            this.markEnsuredOpen(existing);
+            return { id: existing, reused: true };
+        }
+        // No thread yet, or the remembered one has been deleted — mint a new one
+        // rather than stranding this chat on a dead thread.
+        try {
+            const id = await transport.createTopic(this.topicName(visitor));
+            this.markEnsuredOpen(id); // brand new — can't be locked
+            return { id, reused: false };
+        }
+        catch (err) {
+            // If topic creation fails (misconfigured group/perms), the chat still
+            // works AI-only; agent relay just won't be available until fixed.
+            console.error("[chatkit] could not create transport thread:", err);
+            return null;
+        }
+    }
     /** All sessions on a thread (empty when the storage adapter can't say). */
     async threadSessions(threadId) {
         try {
@@ -311,7 +379,7 @@ export class ChatEngine {
      * unmarked so agents don't skip a live conversation.
      */
     async finishThread(session) {
-        if (session.threadId == null)
+        if (!this.transport || session.threadId == null)
             return;
         const sessions = await this.threadSessions(session.threadId);
         if (sessions.some((s) => s.id !== session.id && this.isActive(s)))
@@ -331,7 +399,7 @@ export class ChatEngine {
      */
     async ensureThreadOpen(session) {
         const threadId = session.threadId;
-        if (threadId == null || this.ensuredOpen.has(threadId))
+        if (!this.transport || threadId == null || this.ensuredOpen.has(threadId))
             return;
         this.markEnsuredOpen(threadId);
         try {
@@ -388,6 +456,34 @@ export class ChatEngine {
         session.status = "ai";
         await this.mirror(session, "🤖 <b>No agent replied — the AI has picked this back up.</b>");
     }
+    /** Has a person replied, or the chat closed, since `before` was read? */
+    async takenOver(sessionId, before) {
+        const session = await this.storage.getSession(sessionId);
+        if (!session || session.status === "closed")
+            return true;
+        const known = new Set(before.map((m) => m.id));
+        const now = await this.storage.getMessages(sessionId, { roles: ["agent"] });
+        return now.some((m) => !known.has(m.id));
+    }
+    /** Tell the visitor a person is coming and hand the chat to the agents. */
+    async escalate(session, reason) {
+        const note = await this.append(session, "system", this.escalationMessage);
+        await this.storage.updateSession(session.id, { status: "live" });
+        this.emit({
+            type: "escalated",
+            session: { ...session, status: "live" },
+            ...(reason ? { reason } : {}),
+        });
+        return note;
+    }
+    emit(event) {
+        const hook = this.onEvent;
+        if (!hook)
+            return;
+        void Promise.resolve()
+            .then(() => hook(event))
+            .catch((err) => console.error(`[chatkit] onEvent(${event.type}) failed:`, err));
+    }
     async append(session, role, text, authorName) {
         const message = {
             id: crypto.randomUUID(),
@@ -409,19 +505,22 @@ export class ChatEngine {
      * a deleted topic just to announce a chat nobody saw is noise, not recovery.
      */
     async mirror(session, html, opts) {
-        if (session.threadId == null)
-            return;
+        const transport = this.transport;
+        if (!transport || session.threadId == null)
+            return false;
         // `res?` guards transports that predate SendResult and still return void.
-        const res = await this.transport.sendMessage(session.threadId, html);
+        const res = await transport.sendMessage(session.threadId, html);
         if (!res?.threadGone)
-            return;
+            return res?.ok ?? true;
         if (opts?.revive === false)
-            return;
+            return false;
         // The topic was deleted out from under us. Without this the session is
         // pinned to a dead thread forever and every relay silently vanishes.
-        const revived = await this.reviveThread(session);
-        if (revived != null)
-            await this.transport.sendMessage(revived, html);
+        const revived = await this.reviveThread(transport, session);
+        if (revived == null)
+            return false;
+        const retried = await transport.sendMessage(revived, html);
+        return retried?.ok ?? true;
     }
     /**
      * Replace a deleted transport thread with a fresh one and persist it, so the
@@ -431,7 +530,7 @@ export class ChatEngine {
      * Concurrent messages share one in-flight revival — otherwise a visitor firing
      * off three messages at once would mint three topics.
      */
-    reviveThread(session) {
+    reviveThread(transport, session) {
         const existing = this.reviving.get(session.id);
         if (existing)
             return existing;
@@ -449,11 +548,11 @@ export class ChatEngine {
                     session.threadId = fresh.threadId;
                     return fresh.threadId;
                 }
-                const threadId = await this.transport.createTopic(this.topicName(session.visitor));
+                const threadId = await transport.createTopic(this.topicName(session.visitor));
                 await this.storage.updateSession(session.id, { threadId });
                 session.threadId = threadId;
                 console.warn("[chatkit] transport thread was gone — recreated as:", threadId);
-                await this.transport.sendMessage(threadId, "🔁 <b>Topic recreated</b> — the previous one was deleted, so this chat continues here.\n" +
+                await transport.sendMessage(threadId, "🔁 <b>Topic recreated</b> — the previous one was deleted, so this chat continues here.\n" +
                     `From: ${esc(session.visitor.name)} (${esc(session.visitor.email)})`);
                 return threadId;
             }
@@ -467,6 +566,19 @@ export class ChatEngine {
         });
         this.reviving.set(session.id, task);
         return task;
+    }
+}
+export class ChatSessionClosed extends Error {
+    constructor(sessionId) {
+        super(`chat session is closed: ${sessionId}`);
+        this.sessionId = sessionId;
+        this.name = "ChatSessionClosed";
+    }
+}
+export class ChatListUnsupported extends Error {
+    constructor() {
+        super("this storage adapter does not implement listSessions");
+        this.name = "ChatListUnsupported";
     }
 }
 export class ChatSessionNotFound extends Error {

@@ -9,7 +9,9 @@
  * Uses only the Web `Request`/`Response` APIs, so it isn't tied to Next beyond
  * the file convention.
  */
+import { createAgentHandler, type AgentHandlerOptions } from "./agent"
 import { ChatEngine, ChatSessionNotFound } from "./engine"
+import { createInboxHandler, type InboxHandlerOptions } from "./inbox-handler"
 import type { ChatVisitor } from "./types"
 
 type EngineResolver = () => ChatEngine | Promise<ChatEngine>
@@ -45,6 +47,26 @@ export function createChatRoutes(
     /** POST /api/chat/telegram — inbound transport webhook */
     webhook: { POST: (req: Request) => handleWebhook(getEngine, req, options) },
   }
+}
+
+/**
+ * The agent API for this app's engine, e.g. at `app/api/chat/agent/route.ts`:
+ *
+ *   export const { POST } = createAgentRoutes(getEngine, {
+ *     authorize: bearerAuth(process.env.CHAT_AGENT_SECRET),
+ *   })
+ */
+export function createAgentRoutes(getEngine: EngineResolver, options: AgentHandlerOptions) {
+  return { POST: createAgentHandler(getEngine, options) }
+}
+
+/**
+ * The inbox backend, e.g. at `app/api/inbox/route.ts`:
+ *
+ *   export const { POST } = createInboxRoutes({ authorize: staffFromCookie, sources })
+ */
+export function createInboxRoutes(options: InboxHandlerOptions) {
+  return { POST: createInboxHandler(options) }
 }
 
 async function handleChat(

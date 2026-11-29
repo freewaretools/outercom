@@ -1,6 +1,6 @@
 {
   "name": "@freewaretools/outercom",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Self-hosted live-chat widget that hands off to Telegram (Slack/Discord pluggable), with an optional Claude or local-LLM first-line. Pre-chat capture, topic-per-customer, transcript email, notification sounds.",
   "license": "MIT",
   "publishConfig": {
@@ -20,6 +20,10 @@
     "./next": {
       "types": "./dist/next.d.ts",
       "default": "./dist/next.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
     }
   },
   "files": [
