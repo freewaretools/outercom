@@ -1,7 +1,8 @@
-import type { ChatStorage } from "./storage"
+import type { ChatStorage, ListSessionsOptions, SessionPage } from "./storage"
 import type { ChatTransport } from "./transport"
 import type {
   AIProvider,
+  ChatEvent,
   ChatMessage,
   ChatRole,
   ChatSession,
@@ -10,7 +11,16 @@ import type {
 
 export interface ChatEngineOptions {
   storage: ChatStorage
-  transport: ChatTransport
+  /**
+   * Where agents are alerted and can reply (e.g. Telegram). Omit it to answer
+   * chats only through {@link ChatEngine.agentReply} (the agent API / inbox).
+   */
+  transport?: ChatTransport
+  /**
+   * Called as things happen to a chat, so a host can send its own alerts. Best
+   * effort: not awaited, and a throw or rejection is logged and ignored.
+   */
+  onEvent?: (event: ChatEvent) => void | Promise<void>
   /** Optional first-line AI. Omit (or pass `aiEnabled: false`) for human-only chat. */
   ai?: AIProvider
   aiEnabled?: boolean
@@ -43,8 +53,10 @@ export interface ChatEngineOptions {
    */
   sendTranscript?: (session: ChatSession, messages: ChatMessage[]) => Promise<void>
   /**
-   * Optional hook to email a visitor replies they haven't seen (because they
-   * disconnected). Called by {@link flushUnseen}. Host-provided.
+   * Optional hook to email a visitor replies they haven't seen. Called by
+   * {@link flushUnseen} when they have disconnected, and straight away for a
+   * reply to a closed chat (`session.status` is then `"closed"`). Throw if the
+   * email wasn't sent. Host-provided.
    */
   sendReplyNotification?: (
     session: ChatSession,
@@ -61,6 +73,13 @@ const DEFAULT_AI_RESUME_MS = 10 * 60_000
 /** Default recency for a chat to count as active — see `activeWithinMs`. */
 const DEFAULT_ACTIVE_WITHIN_MS = 10 * 60_000
 
+/**
+ * How long a staff reply waits on the transport copy or on the mailer. Kept well
+ * under the inbox's 10 s source timeout (and a webhook's), so a stalled service
+ * can't make a saved reply look failed and get sent twice.
+ */
+const SLOW_CALL_MS = 5_000
+
 /** Cap on the per-process "topic already unlocked" memo. */
 const MAX_ENSURED_THREADS = 10_000
 
@@ -74,7 +93,8 @@ const CLIENT_ROLES: ChatRole[] = ["ai", "agent", "system"]
  */
 export class ChatEngine {
   private readonly storage: ChatStorage
-  private readonly transport: ChatTransport
+  private readonly transport?: ChatTransport
+  private readonly onEvent?: (event: ChatEvent) => void | Promise<void>
   private readonly ai?: AIProvider
   private readonly aiEnabled: boolean
   private readonly topicName: (v: ChatVisitor) => string
@@ -97,6 +117,7 @@ export class ChatEngine {
   constructor(opts: ChatEngineOptions) {
     this.storage = opts.storage
     this.transport = opts.transport
+    this.onEvent = opts.onEvent
     this.ai = opts.ai
     this.aiEnabled = (opts.aiEnabled ?? true) && !!opts.ai
     this.topicName =
@@ -106,6 +127,73 @@ export class ChatEngine {
     this.activeWithinMs = opts.activeWithinMs ?? DEFAULT_ACTIVE_WITHIN_MS
     this.sendTranscript = opts.sendTranscript
     this.sendReplyNotification = opts.sendReplyNotification
+  }
+
+  /** True when the engine can email visitors replies they missed (`flushUnseen`). */
+  get hasReplyEmail(): boolean {
+    return !!this.sendReplyNotification
+  }
+
+  /**
+   * Chats for an agent inbox, most recent message first. Throws
+   * {@link ChatListUnsupported} when the storage adapter has no `listSessions`.
+   */
+  async listSessions(opts: ListSessionsOptions): Promise<SessionPage> {
+    if (!this.storage.listSessions) throw new ChatListUnsupported()
+    return this.storage.listSessions(opts)
+  }
+
+  /**
+   * One chat with all its messages, for an agent. Unlike {@link poll} it does
+   * not mark the visitor as seen.
+   */
+  async getConversation(
+    sessionId: string
+  ): Promise<{ session: ChatSession; messages: ChatMessage[] }> {
+    const session = await this.requireSession(sessionId)
+    return { session, messages: await this.storage.getMessages(sessionId) }
+  }
+
+  /**
+   * A reply from a person that didn't come through the transport (web inbox,
+   * API). Takes the chat over from the AI and copies the reply into the
+   * transport thread so that stays a complete record.
+   *
+   * `mirrored` is `null` when there is no thread to copy to, and `false` when
+   * the copy failed or hadn't finished after 5 s (it may still arrive). Neither
+   * affects delivery to the visitor.
+   */
+  async agentReply(
+    sessionId: string,
+    text: string,
+    opts: { authorName?: string } = {}
+  ): Promise<{ message: ChatMessage; mirrored: boolean | null }> {
+    const session = await this.requireSession(sessionId)
+    if (session.status === "closed") throw new ChatSessionClosed(sessionId)
+    const clean = text.trim()
+    if (!clean) throw new Error("agentReply needs some text")
+
+    const message = await this.append(session, "agent", clean, opts.authorName)
+    session.status = (await this.setStatusUnlessClosed(sessionId, "live")) ? "live" : "closed"
+    this.emit({ type: "agent_reply", session: { ...session }, message })
+    // Closed while the reply was being saved: the widget may never fetch it.
+    // Runs alongside the copy below, so the two time limits don't add up.
+    const email =
+      session.status === "closed" ? this.emailClosedReply(session, message) : undefined
+
+    let mirrored: boolean | null = null
+    if (this.transport && session.threadId != null) {
+      const who = esc(opts.authorName || "Support")
+      const copy = this.ensureThreadOpen(session)
+        .then(() => this.mirror(session, `\u{1F4BB} <b>${who} (web):</b> ${esc(clean)}`))
+        .catch((err) => {
+          console.error("[chatkit] could not copy agent reply to the transport:", err)
+          return false
+        })
+      mirrored = await within(copy, SLOW_CALL_MS, false)
+    }
+    await email
+    return { message, mirrored }
   }
 
   /** Email the visitor a transcript on demand. Returns false if no mailer is wired. */
@@ -132,47 +220,18 @@ export class ChatEngine {
     const id = crypto.randomUUID()
     const now = Date.now()
 
-    // Reuse one topic per customer email; reopen it if a prior chat closed it.
-    let threadId = await this.storage.getThreadByEmail(visitor.email)
-    let reused = threadId !== null
-    // Only an explicit `false` means the topic is gone. A transport that predates
-    // the boolean return (or can't tell) yields undefined and is treated as
-    // alive — assuming otherwise would recreate a topic on every return visit.
-    if (
-      threadId !== null &&
-      (await this.transport.reopenTopic(
-        threadId,
-        (await this.threadTitle(threadId)) ?? this.topicName(visitor)
-      )) === false
-    ) {
-      // The remembered topic has been deleted — fall through and mint a new one
-      // rather than stranding this chat on a dead thread.
-      threadId = null
-      reused = false
-    } else if (threadId !== null) {
-      this.markEnsuredOpen(threadId)
-    }
-    if (threadId === null) {
-      try {
-        threadId = await this.transport.createTopic(this.topicName(visitor))
-        this.markEnsuredOpen(threadId) // brand new — can't be locked
-      } catch (err) {
-        // If topic creation fails (misconfigured group/perms), the chat still
-        // works AI-only; agent relay just won't be available until fixed.
-        console.error("[chatkit] could not create transport thread:", err)
-        threadId = null
-      }
-    }
+    const threadId = this.transport ? await this.openThread(this.transport, visitor) : null
 
     const session: ChatSession = {
       id,
       visitor,
-      threadId,
+      threadId: threadId?.id ?? null,
       status: this.aiEnabled ? "ai" : "live",
       createdAt: now,
       updatedAt: now,
     }
     await this.storage.createSession(session)
+    this.emit({ type: "chat_started", session: { ...session } })
 
     // Post the Telegram intro + handle the opening question in the BACKGROUND so
     // "Start chat" returns immediately. Awaiting these blocked the widget on two
@@ -181,7 +240,7 @@ export class ChatEngine {
     void (async () => {
       try {
         if (threadId != null) {
-          const header = reused
+          const header = threadId.reused
             ? "🔁 <b>Returning visitor — new chat</b>"
             : "🆕 <b>New chat</b>"
           const intro =
@@ -222,7 +281,8 @@ export class ChatEngine {
     const clean = text.trim()
     if (!clean) return { session, newMessages: [] }
 
-    await this.append(session, "visitor", clean)
+    const incoming = await this.append(session, "visitor", clean)
+    this.emit({ type: "visitor_message", session: { ...session }, message: incoming })
     await this.ensureThreadOpen(session)
     await this.mirror(session, `💬 <b>${esc(session.visitor.name)}:</b> ${esc(clean)}`)
 
@@ -235,14 +295,14 @@ export class ChatEngine {
         const history = await this.storage.getMessages(sessionId)
         const ai = await this.ai.reply(history, session.visitor)
 
-        if (ai.escalate) {
+        if (await this.takenOver(sessionId)) {
+          // A person has answered, or the chat has closed.
+        } else if (ai.escalate) {
+          produced.push(await this.escalate(session, ai.reason))
           await this.mirror(
             session,
             `🙋 <b>AI requested a human</b>${ai.reason ? ` — ${esc(ai.reason)}` : ""}`
           )
-          const note = await this.append(session, "system", this.escalationMessage)
-          produced.push(note)
-          await this.storage.updateSession(sessionId, { status: "live" })
         } else {
           const reply = await this.append(session, "ai", ai.text)
           produced.push(reply)
@@ -250,10 +310,10 @@ export class ChatEngine {
         }
       } catch (err) {
         console.error("[chatkit] AI reply failed, escalating:", err)
-        const note = await this.append(session, "system", this.escalationMessage)
-        produced.push(note)
-        await this.storage.updateSession(sessionId, { status: "live" })
-        await this.mirror(session, `⚠️ <b>AI error — needs a human.</b>`)
+        if (!(await this.takenOver(sessionId))) {
+          produced.push(await this.escalate(session, "AI error"))
+          await this.mirror(session, `⚠️ <b>AI error — needs a human.</b>`)
+        }
       }
     }
 
@@ -266,7 +326,7 @@ export class ChatEngine {
    * `/close`. Returns true if the update mapped to a known session.
    */
   async handleWebhookUpdate(update: unknown): Promise<boolean> {
-    const parsed = this.transport.parseUpdate(update)
+    const parsed = this.transport?.parseUpdate(update)
     if (!parsed) return false
 
     const session = await this.storage.getSessionByThread(parsed.threadId)
@@ -277,9 +337,24 @@ export class ChatEngine {
       return true
     }
 
-    await this.append(session, "agent", parsed.text, parsed.fromName)
-    if (session.status !== "live") {
-      await this.storage.updateSession(session.id, { status: "live" })
+    const message = await this.append(session, "agent", parsed.text, parsed.fromName)
+    const open = await this.setStatusUnlessClosed(session.id, "live")
+    this.emit({
+      type: "agent_reply",
+      session: { ...session, status: open ? "live" : "closed" },
+      message,
+    })
+    if (!open) {
+      // A finished chat stays finished: the widget has stopped checking for
+      // replies, so email this one instead.
+      const email = await this.emailClosedReply({ ...session, status: "closed" }, message)
+      const to = esc(session.visitor.email)
+      const notice = {
+        sent: `📧 <b>This chat is closed</b>, so that reply was emailed to ${to}.`,
+        pending: `⏳ <b>This chat is closed</b>. The email to ${to} is taking a while and isn't confirmed.`,
+        unsent: `🔒 <b>This chat is closed</b>, so the visitor may not see that reply. Email them at ${to}.`,
+      }[email]
+      await this.mirror(session, notice, { revive: false })
     }
     return true
   }
@@ -342,15 +417,26 @@ export class ChatEngine {
     if (!session || session.status === "closed") return
     await this.mirror(
       session,
-      "🚪 <b>The visitor left / reset the chat.</b> Replies here won't reach them.",
+      "🚪 <b>The visitor left / reset the chat.</b> " +
+        (this.sendReplyNotification
+          ? "Replies here won't appear in their chat, but <b>will be emailed to them</b>."
+          : "Replies here won't reach them."),
       // The chat is over; if the topic is already gone there is nothing to save.
       { revive: false }
     )
     await this.storage.updateSession(sessionId, { status: "closed" })
+    this.emit({ type: "closed", session: { ...session, status: "closed" } })
     await this.finishThread(session)
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  /**
+   * End a chat. Emails the transcript unless `sendTranscript: false` (e.g. when
+   * an agent is tidying away a stale chat).
+   */
+  async closeSession(
+    sessionId: string,
+    opts: { sendTranscript?: boolean } = {}
+  ): Promise<void> {
     const session = await this.storage.getSession(sessionId)
     if (!session) return
     const alreadyClosed = session.status === "closed"
@@ -360,7 +446,7 @@ export class ChatEngine {
     await this.storage.updateSession(sessionId, { status: "closed" })
 
     // Email the transcript once, on the transition to closed.
-    if (!alreadyClosed && this.sendTranscript) {
+    if (!alreadyClosed && this.sendTranscript && opts.sendTranscript !== false) {
       try {
         const messages = await this.storage.getMessages(sessionId)
         await this.sendTranscript(session, messages)
@@ -372,10 +458,47 @@ export class ChatEngine {
     // Only on the transition to closed — re-closing an already-closed chat has
     // nothing new to mark (and would otherwise re-mark a topic a newer chat has
     // since reopened).
-    if (!alreadyClosed) await this.finishThread(session)
+    if (!alreadyClosed) {
+      this.emit({ type: "closed", session: { ...session, status: "closed" } })
+      await this.finishThread(session)
+    }
   }
 
   // --- internals -----------------------------------------------------------
+
+  /** Find or create the transport thread for a new chat. Null if that failed. */
+  private async openThread(
+    transport: ChatTransport,
+    visitor: ChatVisitor
+  ): Promise<{ id: string; reused: boolean } | null> {
+    // Reuse one topic per customer email; reopen it if a prior chat closed it.
+    const existing = await this.storage.getThreadByEmail(visitor.email)
+    // Only an explicit `false` means the topic is gone. A transport that predates
+    // the boolean return (or can't tell) yields undefined and is treated as
+    // alive — assuming otherwise would recreate a topic on every return visit.
+    if (
+      existing !== null &&
+      (await transport.reopenTopic(
+        existing,
+        (await this.threadTitle(existing)) ?? this.topicName(visitor)
+      )) !== false
+    ) {
+      this.markEnsuredOpen(existing)
+      return { id: existing, reused: true }
+    }
+    // No thread yet, or the remembered one has been deleted — mint a new one
+    // rather than stranding this chat on a dead thread.
+    try {
+      const id = await transport.createTopic(this.topicName(visitor))
+      this.markEnsuredOpen(id) // brand new — can't be locked
+      return { id, reused: false }
+    } catch (err) {
+      // If topic creation fails (misconfigured group/perms), the chat still
+      // works AI-only; agent relay just won't be available until fixed.
+      console.error("[chatkit] could not create transport thread:", err)
+      return null
+    }
+  }
 
   /** All sessions on a thread (empty when the storage adapter can't say). */
   private async threadSessions(threadId: string): Promise<ChatSession[]> {
@@ -417,7 +540,7 @@ export class ChatEngine {
    * unmarked so agents don't skip a live conversation.
    */
   private async finishThread(session: ChatSession): Promise<void> {
-    if (session.threadId == null) return
+    if (!this.transport || session.threadId == null) return
     const sessions = await this.threadSessions(session.threadId)
     if (sessions.some((s) => s.id !== session.id && this.isActive(s))) return
     await this.transport.closeTopic(
@@ -439,7 +562,7 @@ export class ChatEngine {
    */
   private async ensureThreadOpen(session: ChatSession): Promise<void> {
     const threadId = session.threadId
-    if (threadId == null || this.ensuredOpen.has(threadId)) return
+    if (!this.transport || threadId == null || this.ensuredOpen.has(threadId)) return
     this.markEnsuredOpen(threadId)
     try {
       // `false` (deleted) is left to mirror(), which revives the thread.
@@ -489,12 +612,84 @@ export class ChatEngine {
     const escalatedAt = systems[systems.length - 1].createdAt
     if (Date.now() - escalatedAt < this.aiResumeAfterMs) return
 
+    if (await this.takenOver(session.id)) return
     await this.storage.updateSession(session.id, { status: "ai" })
     session.status = "ai"
     await this.mirror(
       session,
       "🤖 <b>No agent replied — the AI has picked this back up.</b>"
     )
+  }
+
+  /**
+   * Email a reply to a closed chat, waiting no longer than the transport copy
+   * does. `"pending"`: the mailer is still working on it.
+   */
+  private async emailClosedReply(
+    session: ChatSession,
+    message: ChatMessage
+  ): Promise<"sent" | "pending" | "unsent"> {
+    const notify = this.sendReplyNotification
+    if (!notify) return "unsent"
+    const send = (async () => {
+      try {
+        await notify(session, [message])
+      } catch (err) {
+        console.error("[chatkit] reply to a closed chat was not emailed:", err)
+        return "unsent" as const
+      }
+      try {
+        await this.storage.updateSession(session.id, { notifiedAt: Date.now() })
+      } catch (err) {
+        console.error("[chatkit] could not record the emailed reply:", err)
+      }
+      return "sent" as const
+    })()
+    return within<"sent" | "pending" | "unsent">(send, SLOW_CALL_MS, "pending")
+  }
+
+  /**
+   * Is the AI out of this chat: has a person ever replied, or has it closed?
+   * Call it immediately before writing on the AI's behalf.
+   */
+  private async takenOver(sessionId: string): Promise<boolean> {
+    const replies = await this.storage.getMessages(sessionId, { roles: ["agent"] })
+    if (replies.length > 0) return true
+    // Read the status last: it is the one that can change under us.
+    const session = await this.storage.getSession(sessionId)
+    return !session || session.status === "closed"
+  }
+
+  /** Change a chat's status, re-reading it first so a closed chat stays closed. */
+  private async setStatusUnlessClosed(
+    sessionId: string,
+    status: "ai" | "live"
+  ): Promise<boolean> {
+    const session = await this.storage.getSession(sessionId)
+    if (!session || session.status === "closed") return false
+    await this.storage.updateSession(sessionId, { status })
+    return true
+  }
+
+  /** Tell the visitor a person is coming and hand the chat to the agents. */
+  private async escalate(session: ChatSession, reason?: string): Promise<ChatMessage> {
+    const note = await this.append(session, "system", this.escalationMessage)
+    if (await this.setStatusUnlessClosed(session.id, "live")) {
+      this.emit({
+        type: "escalated",
+        session: { ...session, status: "live" },
+        ...(reason ? { reason } : {}),
+      })
+    }
+    return note
+  }
+
+  private emit(event: ChatEvent): void {
+    const hook = this.onEvent
+    if (!hook) return
+    void Promise.resolve()
+      .then(() => hook(event))
+      .catch((err) => console.error(`[chatkit] onEvent(${event.type}) failed:`, err))
   }
 
   private async append(
@@ -527,17 +722,20 @@ export class ChatEngine {
     session: ChatSession,
     html: string,
     opts?: { revive?: boolean }
-  ): Promise<void> {
-    if (session.threadId == null) return
+  ): Promise<boolean> {
+    const transport = this.transport
+    if (!transport || session.threadId == null) return false
     // `res?` guards transports that predate SendResult and still return void.
-    const res = await this.transport.sendMessage(session.threadId, html)
-    if (!res?.threadGone) return
-    if (opts?.revive === false) return
+    const res = await transport.sendMessage(session.threadId, html)
+    if (!res?.threadGone) return res?.ok ?? true
+    if (opts?.revive === false) return false
 
     // The topic was deleted out from under us. Without this the session is
     // pinned to a dead thread forever and every relay silently vanishes.
-    const revived = await this.reviveThread(session)
-    if (revived != null) await this.transport.sendMessage(revived, html)
+    const revived = await this.reviveThread(transport, session)
+    if (revived == null) return false
+    const retried = await transport.sendMessage(revived, html)
+    return retried?.ok ?? true
   }
 
   /**
@@ -548,7 +746,10 @@ export class ChatEngine {
    * Concurrent messages share one in-flight revival — otherwise a visitor firing
    * off three messages at once would mint three topics.
    */
-  private reviveThread(session: ChatSession): Promise<string | null> {
+  private reviveThread(
+    transport: ChatTransport,
+    session: ChatSession
+  ): Promise<string | null> {
     const existing = this.reviving.get(session.id)
     if (existing) return existing
 
@@ -567,7 +768,7 @@ export class ChatEngine {
           return fresh.threadId
         }
 
-        const threadId = await this.transport.createTopic(
+        const threadId = await transport.createTopic(
           this.topicName(session.visitor)
         )
         await this.storage.updateSession(session.id, { threadId })
@@ -576,7 +777,7 @@ export class ChatEngine {
           "[chatkit] transport thread was gone — recreated as:",
           threadId
         )
-        await this.transport.sendMessage(
+        await transport.sendMessage(
           threadId,
           "🔁 <b>Topic recreated</b> — the previous one was deleted, so this chat continues here.\n" +
             `From: ${esc(session.visitor.name)} (${esc(session.visitor.email)})`
@@ -595,10 +796,37 @@ export class ChatEngine {
   }
 }
 
+export class ChatSessionClosed extends Error {
+  constructor(public readonly sessionId: string) {
+    super(`chat session is closed: ${sessionId}`)
+    this.name = "ChatSessionClosed"
+  }
+}
+
+export class ChatListUnsupported extends Error {
+  constructor() {
+    super("this storage adapter does not implement listSessions")
+    this.name = "ChatListUnsupported"
+  }
+}
+
 export class ChatSessionNotFound extends Error {
   constructor(public readonly sessionId: string) {
     super(`chat session not found: ${sessionId}`)
     this.name = "ChatSessionNotFound"
+  }
+}
+
+/** `work`'s result, or `fallback` if it takes longer than `ms`. */
+async function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms)
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
   }
 }
 

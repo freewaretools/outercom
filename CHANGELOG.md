@@ -5,6 +5,42 @@ All notable changes to `@freewaretools/outercom`.
 This project adheres to [Semantic Versioning](https://semver.org/). While the
 major version is `0`, breaking changes ship in minor releases.
 
+## [0.9.0] - unreleased
+
+The server half of a web inbox: answer chats without Telegram. The inbox UI
+follows in a later release. Check the changes to closed chats below before
+upgrading, and make `sendReplyNotification` throw when an email isn't sent.
+
+### Added
+
+- **Agent API**: `createAgentHandler` (`createAgentRoutes` in `/next`): list,
+  read, reply to and close chats. `authorize` is required; `bearerAuth(secret)`
+  covers server-to-server and refuses everything when the secret is unset.
+- **Inbox backend**: `createInboxHandler` (`createInboxRoutes` in `/next`):
+  one cookie-authenticated endpoint over engines in this app and/or other apps'
+  agent APIs.
+- `ChatEngine.agentReply`, `listSessions`, `getConversation` and
+  `hasReplyEmail`; `ChatSessionClosed` and `ChatListUnsupported` errors.
+- `closeSession(id, { sendTranscript: false })`.
+- `onEvent` engine option, for a host's own alerts.
+- Optional `ChatStorage.listSessions` (no schema change). `InMemoryStorage`
+  implements it. Order by latest message, not `updatedAt`.
+- `@freewaretools/outercom/testing`: `checkChatStorage` for storage adapters.
+
+### Changed
+
+- `transport` is now optional.
+
+### Fixed
+
+- An AI reply, escalation or error that arrived after a person had replied, or
+  after the chat closed, was still posted, and could set a closed chat back to
+  live. It is now dropped.
+- A reply typed in the transport thread of a closed chat set it back to live. The
+  chat now stays closed. The reply is emailed straight away through
+  `sendReplyNotification`, and the thread is told whether it was. Without that
+  hook the thread is told the visitor may not see it.
+
 ## [0.8.0] — 2026-11-10
 
 ### Added

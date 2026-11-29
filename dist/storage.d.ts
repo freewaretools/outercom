@@ -1,4 +1,26 @@
-import type { ChatMessage, ChatSession, ChatRole } from "./types";
+import type { ChatMessage, ChatSession, ChatRole, ChatStatus } from "./types";
+export interface ListSessionsOptions {
+    /** Only these statuses. Omit for all. */
+    status?: ChatStatus[];
+    /** Maximum items to return (at least 1). */
+    limit: number;
+    /** `nextCursor` from the previous page. Opaque to callers. */
+    cursor?: string;
+}
+/** A session plus what an inbox needs to show it in a list. */
+export interface SessionSummary {
+    session: ChatSession;
+    lastMessage: ChatMessage | null;
+    /** When the visitor last wrote. */
+    lastVisitorAt?: number;
+    /** When a person last replied. */
+    lastAgentAt?: number;
+}
+export interface SessionPage {
+    items: SessionSummary[];
+    /** Present only when there are more items. */
+    nextCursor?: string;
+}
 /**
  * Persistence seam. The host app supplies a concrete implementation
  * (e.g. Postgres/Prisma) so chatkit itself stays storage-agnostic.
@@ -37,6 +59,14 @@ export interface ChatStorage {
      * visitors who may have unseen replies to email.
      */
     getSessionsIdleSince(beforeTs: number): Promise<ChatSession[]>;
+    /**
+     * Sessions for an agent inbox, ordered by latest activity, newest first.
+     * Activity is the last message's time, or the session's creation time when it
+     * has none. Do NOT order by `updatedAt`: every widget poll changes it.
+     *
+     * Optional, and needs no schema change. Without it the inbox can't list chats.
+     */
+    listSessions?(opts: ListSessionsOptions): Promise<SessionPage>;
     appendMessage(message: ChatMessage): Promise<void>;
     getMessages(sessionId: string, opts?: {
         after?: number;
@@ -59,6 +89,7 @@ export declare class InMemoryStorage implements ChatStorage {
     getThreadSessions(threadId: string): Promise<ChatSession[]>;
     updateSession(id: string, patch: Partial<ChatSession>): Promise<void>;
     getSessionsIdleSince(beforeTs: number): Promise<ChatSession[]>;
+    listSessions(opts: ListSessionsOptions): Promise<SessionPage>;
     appendMessage(message: ChatMessage): Promise<void>;
     getMessages(sessionId: string, opts?: {
         after?: number;

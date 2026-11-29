@@ -64,6 +64,38 @@ export class InMemoryStorage {
         }
         return out;
     }
+    async listSessions(opts) {
+        const rows = [...this.sessions.values()]
+            .filter((s) => !opts.status || opts.status.includes(s.status))
+            .map((session) => {
+            const messages = this.messages.get(session.id) ?? [];
+            const latest = (role) => messages.reduce((best, m) => (!role || m.role === role) && (!best || m.createdAt >= best.createdAt) ? m : best, null);
+            const lastMessage = latest();
+            const summary = {
+                session: { ...session },
+                lastMessage: lastMessage ? { ...lastMessage } : null,
+                lastVisitorAt: latest("visitor")?.createdAt,
+                lastAgentAt: latest("agent")?.createdAt,
+            };
+            return { summary, at: lastMessage?.createdAt ?? session.createdAt, id: session.id };
+        })
+            .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+        // Cursor "<activity>:<id>" of the last item served, so chats that move to
+        // the top between pages don't shift the ones that haven't been served.
+        let from = rows;
+        if (opts.cursor) {
+            const split = opts.cursor.indexOf(":");
+            const at = Number(opts.cursor.slice(0, split));
+            const id = opts.cursor.slice(split + 1);
+            from = rows.filter((r) => r.at < at || (r.at === at && r.id < id));
+        }
+        const page = from.slice(0, opts.limit);
+        const last = page[page.length - 1];
+        return {
+            items: page.map((r) => r.summary),
+            ...(from.length > page.length && last ? { nextCursor: `${last.at}:${last.id}` } : {}),
+        };
+    }
     async appendMessage(message) {
         const list = this.messages.get(message.sessionId) ?? [];
         list.push({ ...message });

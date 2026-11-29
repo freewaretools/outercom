@@ -61,7 +61,7 @@ export function renderReplyNotification(session, unseen, opts = {}) {
         htmlRows +
         link +
         `<hr style="border:none;border-top:1px solid #e2e8f0"/>` +
-        `<p style="color:#94a3b8;font-size:12px">Sent to ${esc(session.visitor.email)} because you left the chat before this reply arrived.</p>` +
+        `<p style="color:#94a3b8;font-size:12px">Sent to ${esc(session.visitor.email)} because ${session.status === "closed" ? "your chat had closed" : "you left the chat"} before this reply arrived.</p>` +
         `</div>`;
     const text = `${subject}\n\nHi ${session.visitor.name}, you have a new reply:\n\n` +
         rows.map((r) => `${r.who}: ${r.text}`).join("\n") +

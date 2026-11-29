@@ -9,7 +9,9 @@
  * Uses only the Web `Request`/`Response` APIs, so it isn't tied to Next beyond
  * the file convention.
  */
+import { type AgentHandlerOptions } from "./agent";
 import { ChatEngine } from "./engine";
+import { type InboxHandlerOptions } from "./inbox-handler";
 type EngineResolver = () => ChatEngine | Promise<ChatEngine>;
 export interface ChatRouteOptions {
     /** Shared secret to verify inbound transport webhooks. */
@@ -42,5 +44,23 @@ export declare function createChatRoutes(getEngine: EngineResolver, options?: Ch
     webhook: {
         POST: (req: Request) => Promise<Response>;
     };
+};
+/**
+ * The agent API for this app's engine, e.g. at `app/api/chat/agent/route.ts`:
+ *
+ *   export const { POST } = createAgentRoutes(getEngine, {
+ *     authorize: bearerAuth(process.env.CHAT_AGENT_SECRET),
+ *   })
+ */
+export declare function createAgentRoutes(getEngine: EngineResolver, options: AgentHandlerOptions): {
+    POST: (req: Request) => Promise<Response>;
+};
+/**
+ * The inbox backend, e.g. at `app/api/inbox/route.ts`:
+ *
+ *   export const { POST } = createInboxRoutes({ authorize: staffFromCookie, sources })
+ */
+export declare function createInboxRoutes(options: InboxHandlerOptions): {
+    POST: (req: Request) => Promise<Response>;
 };
 export {};
