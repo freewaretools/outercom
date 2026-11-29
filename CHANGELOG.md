@@ -23,8 +23,6 @@ upgrading, and make `sendReplyNotification` throw when an email isn't sent.
   `hasReplyEmail`; `ChatSessionClosed` and `ChatListUnsupported` errors.
 - `closeSession(id, { sendTranscript: false })`.
 - `onEvent` engine option, for a host's own alerts.
-- A visitor's message within an hour of a chat being closed reopens it
-  (`reopenWithinMs`; `0` to turn off).
 - Optional `ChatStorage.listSessions` (no schema change). `InMemoryStorage`
   implements it. Order by latest message, not `updatedAt`.
 - `@freewaretools/outercom/testing`: `checkChatStorage` for storage adapters.

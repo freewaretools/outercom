@@ -4,17 +4,11 @@ const DEFAULT_AI_RESUME_MS = 10 * 60_000;
 /** Default recency for a chat to count as active — see `activeWithinMs`. */
 const DEFAULT_ACTIVE_WITHIN_MS = 10 * 60_000;
 /**
- * How long {@link ChatEngine.agentReply} waits for the transport copy. Kept well
- * under the inbox's 10 s source timeout, so a stalled transport can't make a
- * saved reply look failed (and get sent twice).
+ * How long a staff reply waits on the transport copy or on the mailer. Kept well
+ * under the inbox's 10 s source timeout (and a webhook's), so a stalled service
+ * can't make a saved reply look failed and get sent twice.
  */
-const AGENT_COPY_TIMEOUT_MS = 5_000;
-/** Default window in which a visitor's message reopens a closed chat. */
-const DEFAULT_REOPEN_WITHIN_MS = 60 * 60_000;
-/** Posted by `closeSession`; its timestamp is when the chat was closed. */
-const CLOSED_NOTE = "This chat has been closed. Thanks for getting in touch!";
-/** Posted when a visitor's message reopens a closed chat. */
-const REOPENED_NOTE = "This chat has been reopened, so our team will see your message.";
+const SLOW_CALL_MS = 5_000;
 /** Cap on the per-process "topic already unlocked" memo. */
 const MAX_ENSURED_THREADS = 10_000;
 /** Messages the client should render (everything except the visitor's own echoes). */
@@ -40,7 +34,6 @@ export class ChatEngine {
         this.escalationMessage = opts.escalationMessage ?? DEFAULT_ESCALATION;
         this.aiResumeAfterMs = opts.aiResumeAfterMs ?? DEFAULT_AI_RESUME_MS;
         this.activeWithinMs = opts.activeWithinMs ?? DEFAULT_ACTIVE_WITHIN_MS;
-        this.reopenWithinMs = opts.reopenWithinMs ?? DEFAULT_REOPEN_WITHIN_MS;
         this.sendTranscript = opts.sendTranscript;
         this.sendReplyNotification = opts.sendReplyNotification;
     }
@@ -85,8 +78,8 @@ export class ChatEngine {
         session.status = (await this.setStatusUnlessClosed(sessionId, "live")) ? "live" : "closed";
         this.emit({ type: "agent_reply", session: { ...session }, message });
         // Closed while the reply was being saved: the widget may never fetch it.
-        if (session.status === "closed")
-            await this.emailClosedReply(session, message);
+        // Runs alongside the copy below, so the two time limits don't add up.
+        const email = session.status === "closed" ? this.emailClosedReply(session, message) : undefined;
         let mirrored = null;
         if (this.transport && session.threadId != null) {
             const who = esc(opts.authorName || "Support");
@@ -96,8 +89,9 @@ export class ChatEngine {
                 console.error("[chatkit] could not copy agent reply to the transport:", err);
                 return false;
             });
-            mirrored = await within(copy, AGENT_COPY_TIMEOUT_MS, false);
+            mirrored = await within(copy, SLOW_CALL_MS, false);
         }
+        await email;
         return { message, mirrored };
     }
     /** Email the visitor a transcript on demand. Returns false if no mailer is wired. */
@@ -179,13 +173,11 @@ export class ChatEngine {
         const clean = text.trim();
         if (!clean)
             return { session, newMessages: [] };
-        // Before the message is saved, so the note sits above it.
-        const reopened = session.status === "closed" ? await this.reopenIfRecent(session) : null;
         const incoming = await this.append(session, "visitor", clean);
         this.emit({ type: "visitor_message", session: { ...session }, message: incoming });
         await this.ensureThreadOpen(session);
         await this.mirror(session, `💬 <b>${esc(session.visitor.name)}:</b> ${esc(clean)}`);
-        const produced = reopened ? [reopened] : [];
+        const produced = [];
         await this.maybeResumeAi(session);
         if (session.status === "ai" && this.aiEnabled && this.ai) {
             try {
@@ -240,11 +232,14 @@ export class ChatEngine {
         if (!open) {
             // A finished chat stays finished: the widget has stopped checking for
             // replies, so email this one instead.
-            const emailed = await this.emailClosedReply({ ...session, status: "closed" }, message);
+            const email = await this.emailClosedReply({ ...session, status: "closed" }, message);
             const to = esc(session.visitor.email);
-            await this.mirror(session, emailed
-                ? `📧 <b>This chat is closed</b>, so that reply was emailed to ${to}.`
-                : `🔒 <b>This chat is closed</b>, so the visitor may not see that reply. Email them at ${to}.`, { revive: false });
+            const notice = {
+                sent: `📧 <b>This chat is closed</b>, so that reply was emailed to ${to}.`,
+                pending: `⏳ <b>This chat is closed</b>. The email to ${to} is taking a while and isn't confirmed.`,
+                unsent: `🔒 <b>This chat is closed</b>, so the visitor may not see that reply. Email them at ${to}.`,
+            }[email];
+            await this.mirror(session, notice, { revive: false });
         }
         return true;
     }
@@ -303,7 +298,10 @@ export class ChatEngine {
         const session = await this.storage.getSession(sessionId);
         if (!session || session.status === "closed")
             return;
-        await this.mirror(session, "🚪 <b>The visitor left / reset the chat.</b> Replies here won't reach them.", 
+        await this.mirror(session, "🚪 <b>The visitor left / reset the chat.</b> " +
+            (this.sendReplyNotification
+                ? "Replies here won't appear in their chat, but <b>will be emailed to them</b>."
+                : "Replies here won't reach them."), 
         // The chat is over; if the topic is already gone there is nothing to save.
         { revive: false });
         await this.storage.updateSession(sessionId, { status: "closed" });
@@ -320,7 +318,7 @@ export class ChatEngine {
             return;
         const alreadyClosed = session.status === "closed";
         if (!alreadyClosed) {
-            await this.append(session, "system", CLOSED_NOTE);
+            await this.append(session, "system", "This chat has been closed. Thanks for getting in touch!");
         }
         await this.storage.updateSession(sessionId, { status: "closed" });
         // Email the transcript once, on the transition to closed.
@@ -468,8 +466,9 @@ export class ChatEngine {
         // a human, however long they take to reply.
         if (history.some((m) => m.role === "agent"))
             return;
-        // The last `system` message of a live session is the escalation notice or
-        // the reopened note, so its timestamp is when the wait for a person started.
+        // The escalation notice is the only `system` message a live session can
+        // have (close writes one too, but that sets status to `closed`), so its
+        // timestamp is when the handoff started.
         const systems = history.filter((m) => m.role === "system");
         if (systems.length === 0)
             return;
@@ -483,45 +482,30 @@ export class ChatEngine {
         await this.mirror(session, "🤖 <b>No agent replied — the AI has picked this back up.</b>");
     }
     /**
-     * Reopen a chat the visitor has written into shortly after it was closed, and
-     * hand it to the team. Returns the note shown to the visitor, or null if it
-     * stays closed (closed too long ago, or ended by the visitor).
+     * Email a reply to a closed chat, waiting no longer than the transport copy
+     * does. `"pending"`: the mailer is still working on it.
      */
-    async reopenIfRecent(session) {
-        if (this.reopenWithinMs <= 0)
-            return null;
-        const notes = await this.storage.getMessages(session.id, { roles: ["system"] });
-        const closed = notes.filter((m) => m.text === CLOSED_NOTE).pop();
-        if (!closed || Date.now() - closed.createdAt >= this.reopenWithinMs)
-            return null;
-        await this.storage.updateSession(session.id, { status: "live" });
-        session.status = "live";
-        // Also restarts the AI-resume clock, which runs from the last system note.
-        const note = await this.append(session, "system", REOPENED_NOTE);
-        if (this.transport && session.threadId != null) {
+    async emailClosedReply(session, message) {
+        const notify = this.sendReplyNotification;
+        if (!notify)
+            return "unsent";
+        const send = (async () => {
             try {
-                // Take the "finished" mark off the topic. `false` (deleted) is left to mirror().
-                await this.transport.reopenTopic(session.threadId, (await this.threadTitle(session.threadId)) ?? this.topicName(session.visitor));
+                await notify(session, [message]);
             }
             catch (err) {
-                console.error("[chatkit] could not reopen topic:", err);
+                console.error("[chatkit] reply to a closed chat was not emailed:", err);
+                return "unsent";
             }
-            await this.mirror(session, "🔁 <b>Chat reopened</b>: the visitor wrote again.");
-        }
-        return note;
-    }
-    /** Email a reply to a closed chat. False when there is no mailer or it failed. */
-    async emailClosedReply(session, message) {
-        if (!this.sendReplyNotification)
-            return false;
-        try {
-            await this.sendReplyNotification(session, [message]);
-            return true;
-        }
-        catch (err) {
-            console.error("[chatkit] reply to a closed chat was not emailed:", err);
-            return false;
-        }
+            try {
+                await this.storage.updateSession(session.id, { notifiedAt: Date.now() });
+            }
+            catch (err) {
+                console.error("[chatkit] could not record the emailed reply:", err);
+            }
+            return "sent";
+        })();
+        return within(send, SLOW_CALL_MS, "pending");
     }
     /**
      * Is the AI out of this chat: has a person ever replied, or has it closed?

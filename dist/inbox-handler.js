@@ -87,8 +87,9 @@ export function createInboxHandler(options) {
                 });
             }
         }
-        // On a first page with nothing more to load, the next refresh is the retry.
-        if (cursors || Object.keys(next).length)
+        // Retry only while a working source has more. Otherwise a source that never
+        // recovers would keep `nextCursor` alive for ever; a refresh retries it.
+        if (Object.keys(next).length)
             Object.assign(next, retry);
         const activity = (c) => c.lastMessage?.createdAt ?? c.createdAt;
         items.sort((a, b) => activity(b) - activity(a));

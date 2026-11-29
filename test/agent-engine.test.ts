@@ -247,41 +247,53 @@ async function closedChat(t: TestContext, ago: number, opts: Partial<ChatEngineO
   return { engine, transport, ai, sessionId }
 }
 
-test("a visitor message soon after closing reopens the chat for the team", async (t) => {
-  // Past the 10 min AI-resume window: reopening must still leave it to a person.
-  const { engine, transport, ai, sessionId } = await closedChat(t, HOUR - 1)
+test("a late visitor message is kept and relayed, but the chat stays closed", async (t) => {
+  const { engine, transport, sessionId } = await closedChat(t, 1)
   const result = await engine.handleVisitorMessage(sessionId, "one more thing")
 
-  assert.equal(result.session.status, "live")
-  assert.equal(ai.calls, 0)
-  assert.match(result.newMessages[0].text, /reopened/)
-  const { messages } = await engine.getConversation(sessionId)
-  assert.deepEqual(messages.map((m) => m.role), ["system", "system", "visitor"])
-  assert.equal(transport.reopened.at(-1)?.name, "Ada · ada@example.com")
-  assert.ok(transport.sent.some((s) => /Chat reopened/.test(s.text)))
+  assert.equal(result.session.status, "closed")
+  assert.deepEqual(result.newMessages, [])
+  assert.equal((await engine.getConversation(sessionId)).messages.at(-1)?.text, "one more thing")
+  assert.match(transport.sent.at(-1)!.text, /one more thing/)
 })
 
-for (const [name, ago, opts] of [
-  ["an hour or more after closing", HOUR, {}],
-  ["when reopening is turned off", 1, { reopenWithinMs: 0 }],
-] as const) {
-  test(`a visitor message ${name} is kept but leaves the chat closed`, async (t) => {
-    const { engine, sessionId } = await closedChat(t, ago, opts)
-    const result = await engine.handleVisitorMessage(sessionId, "hello again")
+test("a slow mailer doesn't hold the webhook, and the send is still recorded", async (t) => {
+  let finish!: () => void
+  const { engine, transport, sessionId } = await closedChat(t, 1, {
+    sendReplyNotification: () => new Promise<void>((resolve) => (finish = resolve)),
+  })
+  t.mock.timers.reset()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  transport.parseUpdate = () => ({ threadId: "1", text: "following up" })
 
-    assert.equal(result.session.status, "closed")
-    assert.deepEqual(result.newMessages, [])
-    assert.equal((await engine.getConversation(sessionId)).messages.at(-1)?.text, "hello again")
+  const pending = engine.handleWebhookUpdate({})
+  await settle()
+  t.mock.timers.tick(5_000)
+  await pending
+  assert.match(transport.sent.at(-1)!.text, /isn't confirmed/)
+
+  finish()
+  await settle()
+  assert.ok((await engine.getConversation(sessionId)).session.notifiedAt)
+})
+
+for (const [mailer, expected] of [
+  [true, /will be emailed to them/],
+  [false, /won't reach them/],
+] as const) {
+  test(`the visitor-left notice is accurate ${mailer ? "with" : "without"} a mailer`, async () => {
+    const transport = new FakeTransport()
+    const engine = new ChatEngine({
+      storage: new InMemoryStorage(),
+      transport,
+      ...(mailer ? { sendReplyNotification: async () => {} } : {}),
+    })
+    const { sessionId } = await engine.startSession(visitor)
+    await flush()
+    await engine.abandonSession(sessionId)
+    assert.match(transport.sent.at(-1)!.text, expected)
   })
 }
-
-test("a chat the visitor ended is not reopened", async () => {
-  const engine = new ChatEngine({ storage: new InMemoryStorage() })
-  const { sessionId } = await engine.startSession(visitor)
-  await engine.abandonSession(sessionId)
-  const result = await engine.handleVisitorMessage(sessionId, "stray")
-  assert.equal(result.session.status, "closed")
-})
 
 for (const [name, fails, expected] of [
   ["is emailed", false, /was emailed to ada@example.com/],
@@ -300,6 +312,8 @@ for (const [name, fails, expected] of [
     await engine.handleWebhookUpdate({})
 
     assert.deepEqual(mails, fails ? [] : [{ status: "closed", texts: ["following up"] }])
+    const { notifiedAt } = (await engine.getConversation(sessionId)).session
+    assert.equal(notifiedAt !== undefined, !fails)
     assert.equal((await engine.getConversation(sessionId)).session.status, "closed")
     assert.match(transport.sent.at(-1)!.text, expected)
   })

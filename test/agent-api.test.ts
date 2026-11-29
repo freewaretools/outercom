@@ -239,6 +239,21 @@ test("a source down on the first page is retried by the next one", async (t) => 
   assert.ok(second.data.items.some((i: { id: string }) => i.id === id))
 })
 
+test("load more ends even when a source never recovers", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const { handler } = await twoSources({
+    fetch: async () => new Response('{"error":"no listing"}', { status: 501 }),
+  })
+  let cursor: string | undefined
+  let pages = 0
+  do {
+    const res = await call(handler, post({ action: "list", limit: 1, cursor }))
+    cursor = res.data.nextCursor
+    pages++
+  } while (cursor && pages < 10)
+  assert.equal(pages, 2)
+})
+
 test("a source rejecting the secret is not reported as the user being signed out", async () => {
   const { handler, ids } = await twoSources({
     fetch: async () => new Response('{"error":"unauthorized"}', { status: 401 }),
