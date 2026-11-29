@@ -42,7 +42,7 @@ export function renderTranscript(
     .map((r) =>
       r.role === "system"
         ? `<p style="margin:8px 0;color:#888;font-size:13px;font-style:italic">${esc(r.text)}</p>`
-        : `<p style="margin:10px 0"><strong>${esc(r.who)}:</strong> ${esc(r.text)}</p>`
+        : `<p style="margin:10px 0"><strong>${esc(r.who)}:</strong> ${lines(r.text)}</p>`
     )
     .join("")
 
@@ -84,12 +84,15 @@ export function renderReplyNotification(
 
   const htmlRows = rows
     .map(
-      (r) => `<p style="margin:10px 0"><strong>${esc(r.who)}:</strong> ${esc(r.text)}</p>`
+      (r) => `<p style="margin:10px 0"><strong>${esc(r.who)}:</strong> ${lines(r.text)}</p>`
     )
     .join("")
 
+  // A closed chat can't be carried on.
+  const closed = session.status === "closed"
+  const linkLabel = closed ? "Start a new chat" : "Reply to continue the conversation"
   const link = opts.replyUrl
-    ? `<p style="margin:16px 0"><a href="${esc(opts.replyUrl)}" style="color:#0f172a">Reply to continue the conversation →</a></p>`
+    ? `<p style="margin:16px 0"><a href="${esc(opts.replyUrl)}" style="color:#0f172a">${linkLabel} →</a></p>`
     : ""
 
   const html =
@@ -101,16 +104,21 @@ export function renderReplyNotification(
     link +
     `<hr style="border:none;border-top:1px solid #e2e8f0"/>` +
     `<p style="color:#94a3b8;font-size:12px">Sent to ${esc(session.visitor.email)} because ${
-      session.status === "closed" ? "your chat had closed" : "you left the chat"
+      closed ? "your chat had closed" : "you left the chat"
     } before this reply arrived.</p>` +
     `</div>`
 
   const text =
     `${subject}\n\nHi ${session.visitor.name}, you have a new reply:\n\n` +
     rows.map((r) => `${r.who}: ${r.text}`).join("\n") +
-    (opts.replyUrl ? `\n\nReply: ${opts.replyUrl}` : "")
+    (opts.replyUrl ? `\n\n${closed ? "Start a new chat" : "Reply"}: ${opts.replyUrl}` : "")
 
   return { subject, html, text }
+}
+
+/** Escaped, keeping the writer's line breaks. */
+function lines(s: string): string {
+  return esc(s).replace(/\r?\n/g, "<br />")
 }
 
 function esc(s: string): string {

@@ -9,7 +9,7 @@
  *    which of them answered. `nextCursor` covers all of them. `limit` is per
  *    source, and only each page is sorted: re-sort when combining pages.
  */
-import { type AgentIdentity, type EngineResolver } from "./agent";
+import { type AgentIdentity, type EngineResolver, type ReplyEmail } from "./agent";
 interface BaseSource {
     /** Stable id, used in requests. */
     id: string;
@@ -20,7 +20,7 @@ interface BaseSource {
 export interface LocalInboxSource extends BaseSource {
     engine: EngineResolver;
     /** See `AgentHandlerOptions.replyEmail`. */
-    replyEmail?: boolean;
+    replyEmail?: ReplyEmail;
 }
 /** Another app's agent API, mounted with `createAgentHandler` + `bearerAuth`. */
 export interface RemoteInboxSource extends BaseSource {
