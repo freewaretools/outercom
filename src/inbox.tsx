@@ -5,9 +5,23 @@
  * `createInboxHandler`. No CSS framework: it brings its own small stylesheet,
  * themed with `--oc-*` variables.
  */
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react"
 import { useTitleCount } from "./browser.js"
-import { activityOf, chatKey, isOnline, type InboxFilter, type InboxItem } from "./inbox-state.js"
+import {
+  activityOf,
+  chatKey,
+  isOnline,
+  matchesSearch,
+  type InboxFilter,
+  type InboxItem,
+} from "./inbox-state.js"
 import {
   useInbox,
   type InboxController,
@@ -57,11 +71,92 @@ export function Inbox({
   // Kept per chat here, so switching chats loses neither.
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [notices, setNotices] = useState<Record<string, Notice | null>>({})
+  const [query, setQuery] = useState("")
+  const [checked, setChecked] = useState<Set<string>>(() => new Set())
+  const [bulk, setBulk] = useState<"no" | "asking" | "working">("no")
+  const [bulkTranscript, setBulkTranscript] = useState(false)
+  const [bulkNotice, setBulkNotice] = useState<Notice | null>(null)
   useTitleCount(titleCount ? inbox.needsReplyCount : 0)
 
   const labels = new Map(inbox.sources.map((s) => [s.id, s.label]))
   const several = inbox.sources.length > 1
   const broken = inbox.sources.filter((s) => !s.ok)
+  const chats = useMemo(
+    () => inbox.chats.filter((c) => matchesSearch(c, query)),
+    [inbox.chats, query]
+  )
+  const closableKeys = useMemo(
+    () => chats.filter((c) => c.status !== "closed").map(chatKey),
+    [chats]
+  )
+
+  // Drop ticks that left the list (filter, search, or a close).
+  useEffect(() => {
+    setChecked((prev) => {
+      const keep = new Set(closableKeys)
+      let changed = false
+      const next = new Set<string>()
+      for (const key of prev) {
+        if (keep.has(key)) next.add(key)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [closableKeys])
+
+  // A new filter or source: clear the selection so Close doesn't hit hidden chats.
+  useEffect(() => {
+    setChecked(new Set())
+    setBulk("no")
+    setBulkNotice(null)
+  }, [inbox.filter, inbox.sourceFilter])
+
+  function toggleCheck(key: string, on: boolean) {
+    setChecked((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
+
+  function toggleAll(on: boolean) {
+    setChecked(on ? new Set(closableKeys) : new Set())
+  }
+
+  async function closeSelected() {
+    const keys = [...checked]
+    if (keys.length === 0) return
+    setBulk("working")
+    setBulkNotice(null)
+    let failed = 0
+    for (const key of keys) {
+      try {
+        await inbox.closeChat(key, bulkTranscript)
+        setChecked((prev) => {
+          const next = new Set(prev)
+          next.delete(key)
+          return next
+        })
+      } catch {
+        failed++
+      }
+    }
+    setBulk("no")
+    setBulkTranscript(false)
+    if (failed > 0) {
+      setBulkNotice({
+        text:
+          failed === keys.length
+            ? `Couldn't close ${failed === 1 ? "that chat" : `any of the ${failed} chats`}.`
+            : `Closed ${keys.length - failed}; ${failed} failed.`,
+        failed: true,
+      })
+    }
+  }
+
+  const selectedCount = checked.size
+  const allChecked = closableKeys.length > 0 && selectedCount === closableKeys.length
 
   return (
     <div
@@ -89,6 +184,16 @@ export function Inbox({
                 </button>
               ))}
             </div>
+            <label className="oc-search-wrap">
+              <span className="oc-sr">Search chats</span>
+              <input
+                type="search"
+                className="oc-search"
+                placeholder="Search name, email or message"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
             <div className="oc-tools">
               {several && (
                 <select
@@ -115,9 +220,77 @@ export function Inbox({
               )}
             </div>
           </header>
+          {closableKeys.length > 0 && (
+            <div className="oc-bulkbar">
+              <label className="oc-bulk-all">
+                <input
+                  type="checkbox"
+                  checked={allChecked}
+                  disabled={bulk === "working"}
+                  onChange={(e) => toggleAll(e.target.checked)}
+                />{" "}
+                {selectedCount > 0 ? `${selectedCount} selected` : "Select"}
+              </label>
+              {selectedCount > 0 && bulk === "no" && (
+                <button
+                  type="button"
+                  className="oc-button oc-danger"
+                  onClick={() => setBulk("asking")}
+                >
+                  Close selected
+                </button>
+              )}
+              {selectedCount > 0 && bulk === "no" && (
+                <button type="button" className="oc-link" onClick={() => toggleAll(false)}>
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
+          {bulk !== "no" && selectedCount > 0 && (
+            <div className="oc-confirm">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={bulkTranscript}
+                  disabled={bulk === "working"}
+                  onChange={(e) => setBulkTranscript(e.target.checked)}
+                />{" "}
+                Email each visitor a transcript
+              </label>
+              <span className="oc-confirm-actions">
+                <button
+                  type="button"
+                  className="oc-link"
+                  disabled={bulk === "working"}
+                  onClick={() => {
+                    setBulk("no")
+                    setBulkTranscript(false)
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="oc-button oc-danger"
+                  disabled={bulk === "working"}
+                  onClick={() => void closeSelected()}
+                >
+                  {bulk === "working"
+                    ? "Closing…"
+                    : `Close ${selectedCount} chat${selectedCount === 1 ? "" : "s"}`}
+                </button>
+              </span>
+            </div>
+          )}
           {inbox.error && (
             <div className="oc-banner" role="alert">
               {inbox.error}
+            </div>
+          )}
+          {bulkNotice && (
+            <div className="oc-banner" role="alert">
+              {bulkNotice.text}
             </div>
           )}
           {broken.map((s) => (
@@ -126,20 +299,32 @@ export function Inbox({
             </div>
           ))}
           <ul className="oc-rows">
-            {inbox.chats.map((chat) => (
-              <Row
-                key={chatKey(chat)}
-                chat={chat}
-                selected={chatKey(chat) === inbox.selectedKey}
-                unread={inbox.isUnread(chat)}
-                sourceLabel={several ? (labels.get(chat.source) ?? chat.source) : undefined}
-                now={inbox.now()}
-                onSelect={() => inbox.select(chatKey(chat))}
-              />
-            ))}
+            {chats.map((chat) => {
+              const key = chatKey(chat)
+              return (
+                <Row
+                  key={key}
+                  chat={chat}
+                  selected={key === inbox.selectedKey}
+                  unread={inbox.isUnread(chat)}
+                  sourceLabel={several ? (labels.get(chat.source) ?? chat.source) : undefined}
+                  now={inbox.now()}
+                  checked={checked.has(key)}
+                  checkDisabled={bulk === "working"}
+                  onToggleCheck={(on) => toggleCheck(key, on)}
+                  onSelect={() => inbox.select(key)}
+                />
+              )
+            })}
           </ul>
-          {inbox.chats.length === 0 && !inbox.error && (
-            <p className="oc-empty">{inbox.loaded ? "No chats here." : "Loading…"}</p>
+          {chats.length === 0 && !inbox.error && (
+            <p className="oc-empty">
+              {!inbox.loaded
+                ? "Loading…"
+                : query.trim()
+                  ? "No chats match."
+                  : "No chats here."}
+            </p>
           )}
           {inbox.hasMore && (
             <button
@@ -187,6 +372,9 @@ function Row({
   unread,
   sourceLabel,
   now,
+  checked,
+  checkDisabled,
+  onToggleCheck,
   onSelect,
 }: {
   chat: InboxItem
@@ -194,12 +382,30 @@ function Row({
   unread: boolean
   sourceLabel?: string
   now: number
+  checked: boolean
+  checkDisabled: boolean
+  onToggleCheck: (on: boolean) => void
   onSelect: () => void
 }) {
   const last = chat.lastMessage
   const prefix = last?.role === "agent" ? "Team: " : last?.role === "ai" ? "AI: " : ""
+  const closable = chat.status !== "closed"
   return (
-    <li>
+    <li className="oc-item">
+      {closable ? (
+        <label className="oc-check">
+          <span className="oc-sr">Select {chat.visitor.name}</span>
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={checkDisabled}
+            onChange={(e) => onToggleCheck(e.target.checked)}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </label>
+      ) : (
+        <span className="oc-check oc-check-spacer" aria-hidden="true" />
+      )}
       <button
         type="button"
         className="oc-row"
@@ -208,7 +414,7 @@ function Row({
         onClick={onSelect}
       >
         <span className="oc-row-top">
-          {chat.status !== "closed" && isOnline(chat.lastSeenAt, now) && (
+          {closable && isOnline(chat.lastSeenAt, now) && (
             <span className="oc-online" role="img" aria-label="Reading now" />
           )}
           <span className="oc-name">{chat.visitor.name}</span>
@@ -529,18 +735,26 @@ const STYLES = `
 .oc-toolbar{padding:10px;border-bottom:1px solid var(--oc-border);display:flex;flex-direction:column;gap:8px;}
 .oc-filters{display:flex;flex-wrap:wrap;gap:6px;}
 .oc-tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;}
-.oc-inbox button,.oc-inbox select,.oc-inbox textarea{font:inherit;color:inherit;}
+.oc-inbox button,.oc-inbox select,.oc-inbox textarea,.oc-inbox input{font:inherit;color:inherit;}
 .oc-inbox button{cursor:pointer;}
 .oc-inbox button:disabled{cursor:default;opacity:.55;}
-.oc-inbox button:focus-visible,.oc-inbox a:focus-visible,.oc-inbox select:focus-visible,.oc-inbox textarea:focus-visible{outline:2px solid var(--oc-accent);outline-offset:1px;}
+.oc-inbox button:focus-visible,.oc-inbox a:focus-visible,.oc-inbox select:focus-visible,.oc-inbox textarea:focus-visible,.oc-inbox input:focus-visible{outline:2px solid var(--oc-accent);outline-offset:1px;}
 .oc-chip{border:1px solid var(--oc-border);background:transparent;border-radius:999px;padding:4px 11px;font-size:13px;}
 .oc-inbox .oc-chip[aria-pressed="true"]{background:var(--oc-accent);border-color:var(--oc-accent);color:var(--oc-accent-text);}
 .oc-count{display:inline-block;margin-left:6px;min-width:18px;padding:0 5px;border-radius:999px;background:#dc2626;color:#fff;font-size:11px;font-weight:700;}
 .oc-select{border:1px solid var(--oc-border);background:var(--oc-bg);border-radius:8px;padding:3px 6px;font-size:13px;}
+.oc-search-wrap{display:block;}
+.oc-search{width:100%;border:1px solid var(--oc-border);background:var(--oc-bg);border-radius:8px;padding:7px 10px;font-size:13px;}
+.oc-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
 .oc-inbox .oc-link{background:none;border:0;padding:2px 0;color:var(--oc-muted);text-decoration:underline;font-size:13px;}
+.oc-bulkbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--oc-border);background:var(--oc-panel);font-size:13px;}
+.oc-bulk-all{display:flex;align-items:center;gap:8px;margin-right:auto;}
 .oc-rows{list-style:none;margin:0;padding:0;overflow-y:auto;flex:0 1 auto;}
-.oc-row{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--oc-border);padding:10px 12px;}
-.oc-row:hover,.oc-row[aria-current="true"]{background:var(--oc-hover);}
+.oc-item{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch;border-bottom:1px solid var(--oc-border);}
+.oc-check{display:flex;align-items:center;padding:0 2px 0 10px;margin:0;}
+.oc-check-spacer{width:18px;padding-left:10px;}
+.oc-row{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;background:transparent;border:0;padding:10px 12px 10px 8px;}
+.oc-item:hover,.oc-item:has(.oc-row[aria-current="true"]){background:var(--oc-hover);}
 .oc-row[aria-current="true"]{box-shadow:inset 3px 0 0 var(--oc-accent);}
 .oc-row-top{display:flex;align-items:center;gap:6px;}
 .oc-row .oc-name{flex:1;font-weight:500;}
@@ -601,6 +815,6 @@ const STYLES = `
   .oc-head{flex-wrap:wrap;}
   .oc-context{max-height:20%;}
   .oc-message{max-width:90%;}
-  .oc-inbox .oc-input{font-size:16px;}
+  .oc-inbox .oc-input,.oc-inbox .oc-search{font-size:16px;}
 }
 `

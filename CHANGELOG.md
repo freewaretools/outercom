@@ -5,6 +5,14 @@ All notable changes to `@freewaretools/outercom`.
 This project adheres to [Semantic Versioning](https://semver.org/). While the
 major version is `0`, breaking changes ship in minor releases.
 
+## [0.12.0] - 2026-11-30
+
+### Added
+
+- Inbox search: filter the list by visitor name, email, topic or last message.
+- Inbox multi-select: tick open chats and close them together (optional
+  transcript email for each), with select-all on the visible list.
+
 ## [0.11.0] - 2026-11-30
 
 ### Added

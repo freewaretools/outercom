@@ -182,10 +182,11 @@ export default function InboxPage() {
 ```
 
 It fills its parent, so give the parent a height. It shows chats that need a
-reply, are open, are with the AI, or are closed; replies (Enter sends and
-Shift+Enter adds a line; on touch screens Enter adds a line and the button
-sends); and closes chats, with a transcript only if ticked.
-Closed chats are read only.
+reply, are open, are with the AI, or are closed; searches by name, email or
+message; lets you tick several open chats and close them together; replies
+(Enter sends and Shift+Enter adds a line; on touch screens Enter adds a line
+and the button sends); and closes a single chat, with a transcript only if
+ticked. Closed chats are read only.
 
 | Prop | Default | |
 |---|---|---|

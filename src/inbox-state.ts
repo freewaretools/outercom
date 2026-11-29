@@ -89,6 +89,25 @@ export function matchesFilter(chat: InboxChat, filter: InboxFilter): boolean {
   return chat.status !== "closed"
 }
 
+/**
+ * Local list search: name, email, topic and the last-message preview. Empty
+ * query matches everything. Matching is case-insensitive and ignores stray
+ * surrounding spaces.
+ */
+export function matchesSearch(chat: InboxChat, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  const hay = [
+    chat.visitor.name,
+    chat.visitor.email,
+    chat.visitor.topic ?? "",
+    chat.lastMessage?.text ?? "",
+  ]
+    .join("\n")
+    .toLowerCase()
+  return hay.includes(q)
+}
+
 // --- unread ------------------------------------------------------------------
 
 /** What this browser has read. All times are the server's, never the browser's. */
