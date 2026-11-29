@@ -1,0 +1,13 @@
+{
+  "name": "outercom-example-next",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3210"
+  },
+  "dependencies": {
+    "@freewaretools/outercom": "file:../..",
+    "next": "^16",
+    "react": "^19",
+    "react-dom": "^19"
+  }
+}
