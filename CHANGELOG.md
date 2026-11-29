@@ -5,7 +5,7 @@ All notable changes to `@freewaretools/outercom`.
 This project adheres to [Semantic Versioning](https://semver.org/). While the
 major version is `0`, breaking changes ship in minor releases.
 
-## [0.10.0] - unreleased
+## [0.10.0] - 2026-11-29
 
 ### Added
 
@@ -14,10 +14,12 @@ major version is `0`, breaking changes ship in minor releases.
   sound and browser notifications, light and dark, usable on a phone.
 - `examples/next`: the widget and inbox running on in-memory storage.
 
-## [0.9.0] - unreleased
+## [0.9.0] - 2026-11-29
+
+Not released on its own: it ships as part of 0.10.0.
 
 The server half of a web inbox: answer chats without Telegram. The inbox UI
-follows in a later release. Check the changes to closed chats below before
+is in 0.10.0. Check the changes to closed chats below before
 upgrading, and make `sendReplyNotification` throw when an email isn't sent.
 
 ### Added
