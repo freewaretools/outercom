@@ -86,6 +86,22 @@ import { ChatWidget } from "@freewaretools/outercom/react"
 <ChatWidget configUrl="/api/chat/config" title="Live Chat" accentColor="#0f172a" />
 ```
 
+### Making sure replies are noticed
+
+`<ChatWidget openOnReply />` opens the panel when a person replies, including a
+reply that arrived while the page was closed, and counts replies not yet on
+screen in the tab title. A reply counts as seen once the panel is open in a
+visible tab; until then `flushUnseen` can still email it.
+
+### Signed-in visitors on several devices
+
+A widget remembers its chat per browser. For signed-in visitors, `<ChatWidget
+resume />` also asks the server for their open chat. Give `createChatRoutes`
+`resolveVisitor`, `onSessionStarted` (record which account started the chat) and
+`resumeSession` (return that account's open chat id). A chat id gives access to
+the chat, so match on your account id, never on an email address a client could
+have typed.
+
 ## Features
 
 - **Topic-per-customer** — reused (and reopened) by email, so one thread per person, not a pile of duplicates. **Self-healing**: if someone deletes the topic, the next message recreates it and carries on, instead of relaying into the void.
@@ -189,6 +205,16 @@ covers the open chats that have been loaded (the newest 50 per source, plus any
 fetched with "Load more"). Every loaded page is read again on each refresh.
 
 For your own markup, `useInbox()` from the same entry gives the data and actions.
+
+To alert staff on other pages too, call `useInboxAlerts()` somewhere that is
+always mounted, such as a sidebar. It returns the number of chats waiting and,
+while `alert` is true, plays the sound, counts in the tab title and shows
+desktop notifications in a hidden tab (once permission has been given from the
+inbox screen). It checks every 15 s by default.
+
+```tsx
+const waiting = useInboxAlerts({ alert: pathname !== "/inbox", onOpen: () => router.push("/inbox") })
+```
 
 ### HTTP contract
 

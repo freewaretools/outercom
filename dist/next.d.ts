@@ -30,6 +30,15 @@ export interface ChatRouteOptions {
         name: string;
         email: string;
     } | null>;
+    /**
+     * The id of the signed-in visitor's own open chat, or null, so any of their
+     * devices can pick it up (`<ChatWidget resume />`). A session id gives access
+     * to the chat: answer only from the request's authenticated identity, and only
+     * with a chat that account started. Needs `resolveVisitor`.
+     */
+    resumeSession?: (req: Request) => Promise<string | null>;
+    /** A chat was started: e.g. record which account owns it, for `resumeSession`. */
+    onSessionStarted?: (sessionId: string, req: Request) => void | Promise<void>;
 }
 export declare function createChatRoutes(getEngine: EngineResolver, options?: ChatRouteOptions): {
     /** POST /api/chat — { action: "start" | "send", ... } */

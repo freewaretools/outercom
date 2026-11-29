@@ -70,7 +70,30 @@ async function handleChat(getEngine, req, options) {
             if (!visitor)
                 return json({ error: "name and a valid email are required" }, 400);
             const { sessionId } = await engine.startSession(visitor);
+            try {
+                await options.onSessionStarted?.(sessionId, req);
+            }
+            catch (err) {
+                // The chat exists and works; only the host's bookkeeping failed.
+                console.error("[chatkit] onSessionStarted failed:", err);
+            }
             return json({ sessionId });
+        }
+        if (action === "resume") {
+            // Never on a client's say-so: both come from the host's own sign-in.
+            if (!options.resolveVisitor || !options.resumeSession) {
+                return json({ error: "unknown action" }, 400);
+            }
+            if (!(await options.resolveVisitor(req)))
+                return json({ error: "unauthorized" }, 401);
+            const sessionId = await options.resumeSession(req);
+            if (!sessionId)
+                return json({ sessionId: null });
+            const { session } = await engine.getConversation(sessionId);
+            if (session.status === "closed")
+                return json({ sessionId: null });
+            // `seenAt`: replies after this haven't been on any of their screens.
+            return json({ sessionId, seenAt: session.lastSeenAt ?? 0 });
         }
         if (action === "send") {
             const { sessionId, text } = body;
@@ -116,7 +139,10 @@ async function handlePoll(getEngine, req) {
         return json({ error: "sessionId required" }, 400);
     try {
         const engine = await getEngine();
-        const result = await engine.poll(sessionId, after);
+        // Widgets before 0.11 send nothing: their polls count as seen, as before.
+        const seen = url.searchParams.get("seen") !== "0";
+        const history = url.searchParams.get("history") === "1";
+        const result = await engine.poll(sessionId, after, { seen, history });
         return json(result);
     }
     catch (err) {

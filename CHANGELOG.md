@@ -5,6 +5,34 @@ All notable changes to `@freewaretools/outercom`.
 This project adheres to [Semantic Versioning](https://semver.org/). While the
 major version is `0`, breaking changes ship in minor releases.
 
+## [0.11.0] - unreleased
+
+### Added
+
+- `openOnReply` on `<ChatWidget />`: the panel opens when a person replies,
+  including a reply that arrived while the page was closed, and the tab title
+  counts replies not yet on screen.
+- `resume` on `<ChatWidget />`, with `resumeSession` and `onSessionStarted` on
+  the chat routes: a signed-in visitor's open chat follows them to any browser
+  or device.
+- `notice` on `<ChatWidget />`: a host strip under the messages.
+- `useInboxAlerts()` in `@freewaretools/outercom/inbox`: a count, sound, tab
+  title and desktop notifications for waiting chats on any page of the host app.
+
+### Fixed
+
+- A chat shown again after a reload now includes the visitor's own messages,
+  not only the replies.
+
+### Changed
+
+- A reply now counts as seen only when the chat is open in a visible tab. A
+  visitor with the page open but the chat shut, or the tab hidden, is emailed
+  by `flushUnseen` like one who left. Update the widget and the server
+  together; older widgets behave as before.
+- The inbox shows "Reading now" or "Away" where it showed "Online" or "Left".
+- `ChatEngine.poll` takes `{ seen }`.
+
 ## [0.10.1] - 2026-11-29
 
 ### Fixed

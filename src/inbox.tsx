@@ -6,6 +6,7 @@
  * themed with `--oc-*` variables.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
+import { useTitleCount } from "./browser.js"
 import { activityOf, chatKey, isOnline, type InboxFilter, type InboxItem } from "./inbox-state.js"
 import {
   useInbox,
@@ -16,6 +17,7 @@ import {
 import type { ChatMessage } from "./types"
 
 export { useInbox }
+export { useInboxAlerts, type UseInboxAlertsOptions } from "./use-inbox-alerts.js"
 export type { InboxController, InboxConversation, UseInboxOptions, InboxItem, InboxFilter }
 export type { NotificationState } from "./use-inbox.js"
 
@@ -207,7 +209,7 @@ function Row({
       >
         <span className="oc-row-top">
           {chat.status !== "closed" && isOnline(chat.lastSeenAt, now) && (
-            <span className="oc-online" role="img" aria-label="Online" />
+            <span className="oc-online" role="img" aria-label="Reading now" />
           )}
           <span className="oc-name">{chat.visitor.name}</span>
           <time className="oc-time">{ago(activityOf(chat), now)}</time>
@@ -322,7 +324,7 @@ function Thread({
             {chat.visitor.email}
           </a>
           <span className="oc-presence">
-            {closed ? "Closed" : online ? "Online" : "Left"}
+            {closed ? "Closed" : online ? "Reading now" : "Away"}
             {chat.visitor.topic ? ` · ${chat.visitor.topic}` : ""}
           </span>
         </div>
@@ -412,8 +414,8 @@ function Thread({
               {!online && (
                 <p className="oc-hint">
                   {replyEmail
-                    ? "The visitor has left. Your reply will be emailed to them."
-                    : "The visitor has left. They'll only see your reply if they come back."}
+                    ? "The visitor isn't looking at the chat. If they don't open it, your reply will be emailed to them."
+                    : "The visitor isn't looking at the chat. They'll see your reply if they open it."}
                 </p>
               )}
               <div className="oc-compose-row">
@@ -488,18 +490,6 @@ function useTouchScreen(): boolean {
     return () => query.removeEventListener("change", update)
   }, [])
   return touch
-}
-
-/** Show "(2) " in front of the page title while chats are waiting. */
-function useTitleCount(count: number): void {
-  useEffect(() => {
-    if (count <= 0) return
-    const prefix = `(${count}) `
-    document.title = prefix + document.title
-    return () => {
-      if (document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length)
-    }
-  }, [count])
 }
 
 function mailto(email: string): string {

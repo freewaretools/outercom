@@ -7,6 +7,7 @@ import { type CSSProperties, type ReactNode } from "react";
 import { type InboxFilter, type InboxItem } from "./inbox-state.js";
 import { useInbox, type InboxController, type InboxConversation, type UseInboxOptions } from "./use-inbox.js";
 export { useInbox };
+export { useInboxAlerts, type UseInboxAlertsOptions } from "./use-inbox-alerts.js";
 export type { InboxController, InboxConversation, UseInboxOptions, InboxItem, InboxFilter };
 export type { NotificationState } from "./use-inbox.js";
 export interface InboxProps extends UseInboxOptions {

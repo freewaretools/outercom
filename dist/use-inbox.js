@@ -2,7 +2,7 @@
 /** Everything the inbox screen does, without the markup. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { chatKey, EMPTY_LIST, initialReadState, isUnread, listItems, markRead, matchesFilter, mergePages, newlyWaiting, patchList, wasRefused, } from "./inbox-state.js";
-import { playBoop } from "./sound.js";
+import { showChatNotifications, useBoop, usePageVisible } from "./browser.js";
 const OPEN = ["ai", "live"];
 const CLOSED = ["closed"];
 /** Longer than the inbox backend waits for a source (10 s). */
@@ -29,12 +29,12 @@ export function useInbox(options = {}) {
     const [read, setRead] = useState(null);
     const [muted, setMuted] = useState(false);
     const [notifications, setNotifications] = useState("unsupported");
-    const [visible, setVisible] = useState(true);
+    const visible = usePageVisible();
+    const boop = useBoop();
     /** Server time minus browser time, from the `Date` response header. */
     const [clockOffset, setClockOffset] = useState(0);
     const selectedRef = useRef(null);
     const mutedRef = useRef(muted);
-    const audioRef = useRef(null);
     const alertedRef = useRef(new Map());
     /** Sources that have answered once: their chats can be news from then on. */
     const knownSourcesRef = useRef(new Set());
@@ -96,31 +96,6 @@ export function useInbox(options = {}) {
             return;
         setNotifications(await Notification.requestPermission());
     }, []);
-    // Browsers only allow sound after the page has been interacted with.
-    useEffect(() => {
-        const arm = () => {
-            try {
-                audioRef.current ??= new AudioContext();
-                if (audioRef.current.state === "suspended")
-                    void audioRef.current.resume();
-            }
-            catch {
-                /* no audio */
-            }
-        };
-        window.addEventListener("pointerdown", arm);
-        window.addEventListener("keydown", arm);
-        return () => {
-            window.removeEventListener("pointerdown", arm);
-            window.removeEventListener("keydown", arm);
-        };
-    }, []);
-    useEffect(() => {
-        const update = () => setVisible(!document.hidden);
-        update();
-        document.addEventListener("visibilitychange", update);
-        return () => document.removeEventListener("visibilitychange", update);
-    }, []);
     const select = useCallback((key) => {
         // Choosing the open chat again must not blank it: nothing would reload it.
         if (key === selectedRef.current)
@@ -133,31 +108,10 @@ export function useInbox(options = {}) {
     const alertFor = useCallback((chats) => {
         if (chats.length === 0)
             return;
-        const ctx = audioRef.current;
-        if (!mutedRef.current && ctx?.state === "running")
-            playBoop(ctx);
-        if (!document.hidden || typeof Notification === "undefined")
-            return;
-        if (Notification.permission !== "granted")
-            return;
-        for (const chat of chats) {
-            try {
-                const note = new Notification(chat.visitor.name, {
-                    body: chat.lastMessage?.text.slice(0, 140),
-                    // One per chat, replaced as it grows.
-                    tag: chatKey(chat),
-                });
-                note.onclick = () => {
-                    window.focus();
-                    select(chatKey(chat));
-                    note.close();
-                };
-            }
-            catch {
-                /* some browsers only allow notifications from a service worker */
-            }
-        }
-    }, [select]);
+        if (!mutedRef.current)
+            boop();
+        showChatNotifications(chats.map((c) => ({ key: chatKey(c), title: c.visitor.name, body: c.lastMessage?.text })), select);
+    }, [boop, select]);
     // --- loading ---------------------------------------------------------------
     const loadList = useCallback(async (kind) => {
         const version = versionRef.current;
