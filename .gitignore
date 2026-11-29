@@ -3,3 +3,5 @@ node_modules
 .DS_Store
 *.tsbuildinfo
 # dist is intentionally committed so git-URL installs work without a build step.
+.next
+next-env.d.ts

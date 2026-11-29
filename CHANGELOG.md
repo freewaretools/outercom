@@ -5,6 +5,15 @@ All notable changes to `@freewaretools/outercom`.
 This project adheres to [Semantic Versioning](https://semver.org/). While the
 major version is `0`, breaking changes ship in minor releases.
 
+## [0.10.0] - unreleased
+
+### Added
+
+- **Inbox screen**: `<Inbox />` and `useInbox()` in
+  `@freewaretools/outercom/inbox`. Filters, replies, closing, unread marks,
+  sound and browser notifications, light and dark, usable on a phone.
+- `examples/next`: the widget and inbox running on in-memory storage.
+
 ## [0.9.0] - unreleased
 
 The server half of a web inbox: answer chats without Telegram. The inbox UI
@@ -30,6 +39,8 @@ upgrading, and make `sendReplyNotification` throw when an email isn't sent.
 ### Changed
 
 - `transport` is now optional.
+- The "visitor left" notice posted to the thread now says that replies will be
+  emailed when `sendReplyNotification` is set.
 
 ### Fixed
 

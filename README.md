@@ -98,12 +98,13 @@ import { ChatWidget } from "@freewaretools/outercom/react"
 - **Closed chats**: they stay closed. A staff reply in the topic leaves it closed and is emailed through `sendReplyNotification`, which should throw if the email isn't sent.
 - **Reset/abandon** — visitor reset posts a notice into the topic and closes it, so agents don't reply into a dead chat.
 
-## Answering without Telegram: the agent API and inbox backend
+## Answering without Telegram: the inbox
 
 Staff can also read and answer chats over HTTP. `transport` is optional, so a
 project can use this instead of Telegram or alongside it. (With both, a web
-reply is copied into the Telegram topic.) A ready-made inbox screen is not part
-of the package yet.
+reply is copied into the Telegram topic.) There are three parts: the inbox screen,
+the inbox backend it talks to, and, for several sites, an agent API on each.
+To see it all working, run [`examples/next`](examples/next).
 
 First add `listSessions` to your storage adapter (no schema change), and check it
 against a test database:
@@ -146,6 +147,48 @@ sources: [{ id: "shop", label: "Shop", url: "http://shop:3000/api/chat/agent", s
 
 If only the inbox host needs to reach `/api/chat/agent`, block it at your public
 proxy as well.
+
+### The inbox screen
+
+```tsx
+// app/inbox/page.tsx: behind your staff login
+"use client"
+import { Inbox } from "@freewaretools/outercom/inbox"
+
+export default function InboxPage() {
+  return (
+    <div style={{ height: "100dvh" }}>
+      <Inbox apiBase="/api/inbox" renderContext={(chat) => <Customer email={chat.visitor.email} />} />
+    </div>
+  )
+}
+```
+
+It fills its parent, so give the parent a height. It shows chats that need a
+reply, are open, are with the AI, or are closed; replies (Enter sends and
+Shift+Enter adds a line; on touch screens Enter adds a line and the button
+sends); and closes chats, with a transcript only if ticked.
+Closed chats are read only.
+
+| Prop | Default | |
+|---|---|---|
+| `apiBase` | `"/api/inbox"` | The inbox backend's URL. |
+| `theme` | `"auto"` | `"auto"`, `"light"` or `"dark"`. |
+| `accentColor` | blue | Or set `--oc-*` CSS variables on `.oc-inbox`. |
+| `aiLabel` | `"Assistant"` | Name on the AI's messages. |
+| `renderContext` | none | Your own details about the visitor, beside the chat. |
+| `titleCount` | `true` | Prefix the page title with the number waiting. |
+| `pollIntervalMs` | `5000` | While the tab is visible. |
+| `hiddenPollIntervalMs` | `30000` | While it is hidden. |
+| `storageKey` | `"outercom:inbox"` | Prefix for read state and mute in localStorage. |
+
+A sound plays when a chat starts waiting for a person, or a waiting one gets a
+new message, once the page has been clicked or typed in. Browser notifications are offered while the tab is open.
+Unread marks are kept per browser, not shared between staff. The waiting count
+covers the open chats that have been loaded (the newest 50 per source, plus any
+fetched with "Load more"). Every loaded page is read again on each refresh.
+
+For your own markup, `useInbox()` from the same entry gives the data and actions.
 
 ### HTTP contract
 
