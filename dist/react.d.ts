@@ -1,3 +1,11 @@
+/**
+ * chatkit widget — a self-contained floating chat box.
+ *
+ * No CSS framework dependency: styling is inline + a small injected <style> for
+ * the keyframes, themeable via the `accentColor` prop. Drop it into any React
+ * app and point `apiBase` at the routes created with `chatkit/next`.
+ */
+import { type ReactNode } from "react";
 import { playBoop } from "./sound.js";
 export { playBoop };
 export interface ChatWidgetProps {
@@ -50,6 +58,20 @@ export interface ChatWidgetProps {
      */
     onUnreadChange?: (unread: boolean) => void;
     /**
+     * Open the panel when a person replies, including a reply that arrived while
+     * the page was closed, and count unseen replies in the tab title. It never
+     * moves the keyboard focus. Default false.
+     */
+    openOnReply?: boolean;
+    /**
+     * Pick up the signed-in visitor's open chat, wherever it was started. Checked
+     * on load, when the panel opens and on coming back to the tab. Needs
+     * `visitor`, and `resolveVisitor` + `resumeSession` on the chat routes.
+     */
+    resume?: boolean;
+    /** Your own strip under the messages, e.g. an offer to turn notifications on. */
+    notice?: ReactNode;
+    /**
      * Called once when a NEW chat starts: after the visitor has submitted the
      * pre-chat form (or a known `visitor` auto-started) and the server has
      * created the session. Not called when a prior session is resumed from
@@ -65,4 +87,4 @@ export interface ChatWidgetProps {
  * `storageKey` the widget uses (default "chatkit:session").
  */
 export declare function isChatMuted(storageKey?: string): boolean;
-export declare function ChatWidget({ apiBase, title: titleProp, subtitle: subtitleProp, greeting: greetingProp, accentColor: accentColorProp, launcherLabel: launcherLabelProp, launcherVariant, aiLabel: aiLabelProp, position: positionProp, pollIntervalMs, storageKey, configUrl, visitor: visitorProp, hideLauncher, open: controlledOpen, onOpenChange, onUnreadChange, onChatStarted, }: ChatWidgetProps): import("react").JSX.Element | null;
+export declare function ChatWidget({ apiBase, title: titleProp, subtitle: subtitleProp, greeting: greetingProp, accentColor: accentColorProp, launcherLabel: launcherLabelProp, launcherVariant, aiLabel: aiLabelProp, position: positionProp, pollIntervalMs, storageKey, configUrl, visitor: visitorProp, hideLauncher, open: controlledOpen, onOpenChange, onUnreadChange, openOnReply, resume, notice, onChatStarted, }: ChatWidgetProps): import("react").JSX.Element | null;

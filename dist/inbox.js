@@ -6,9 +6,11 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  * themed with `--oc-*` variables.
  */
 import { useEffect, useRef, useState } from "react";
+import { useTitleCount } from "./browser.js";
 import { activityOf, chatKey, isOnline } from "./inbox-state.js";
 import { useInbox, } from "./use-inbox.js";
 export { useInbox };
+export { useInboxAlerts } from "./use-inbox-alerts.js";
 const FILTERS = [
     ["needs-reply", "Needs reply"],
     ["open", "Open"],
@@ -31,7 +33,7 @@ export function Inbox({ theme = "auto", accentColor, aiLabel = "Assistant", titl
 function Row({ chat, selected, unread, sourceLabel, now, onSelect, }) {
     const last = chat.lastMessage;
     const prefix = last?.role === "agent" ? "Team: " : last?.role === "ai" ? "AI: " : "";
-    return (_jsx("li", { children: _jsxs("button", { type: "button", className: "oc-row", "aria-current": selected ? "true" : undefined, "data-unread": unread, onClick: onSelect, children: [_jsxs("span", { className: "oc-row-top", children: [chat.status !== "closed" && isOnline(chat.lastSeenAt, now) && (_jsx("span", { className: "oc-online", role: "img", "aria-label": "Online" })), _jsx("span", { className: "oc-name", children: chat.visitor.name }), _jsx("time", { className: "oc-time", children: ago(activityOf(chat), now) })] }), _jsx("span", { className: "oc-preview", children: last ? prefix + last.text : (chat.visitor.topic ?? "No messages yet") }), _jsxs("span", { className: "oc-tags", children: [unread && _jsx("span", { className: "oc-tag oc-tag-new", children: "New" }), chat.needsReply && _jsx("span", { className: "oc-tag oc-tag-wait", children: "Needs reply" }), chat.status === "ai" && _jsx("span", { className: "oc-tag", children: "AI" }), sourceLabel && _jsx("span", { className: "oc-tag", children: sourceLabel })] })] }) }));
+    return (_jsx("li", { children: _jsxs("button", { type: "button", className: "oc-row", "aria-current": selected ? "true" : undefined, "data-unread": unread, onClick: onSelect, children: [_jsxs("span", { className: "oc-row-top", children: [chat.status !== "closed" && isOnline(chat.lastSeenAt, now) && (_jsx("span", { className: "oc-online", role: "img", "aria-label": "Reading now" })), _jsx("span", { className: "oc-name", children: chat.visitor.name }), _jsx("time", { className: "oc-time", children: ago(activityOf(chat), now) })] }), _jsx("span", { className: "oc-preview", children: last ? prefix + last.text : (chat.visitor.topic ?? "No messages yet") }), _jsxs("span", { className: "oc-tags", children: [unread && _jsx("span", { className: "oc-tag oc-tag-new", children: "New" }), chat.needsReply && _jsx("span", { className: "oc-tag oc-tag-wait", children: "Needs reply" }), chat.status === "ai" && _jsx("span", { className: "oc-tag", children: "AI" }), sourceLabel && _jsx("span", { className: "oc-tag", children: sourceLabel })] })] }) }));
 }
 function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, renderContext, }) {
     const [closing, setClosing] = useState("no");
@@ -84,7 +86,7 @@ function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, re
             setNotice(chatId, { text: `Couldn't close it. ${err.message}`, failed: true });
         }
     }
-    return (_jsxs("section", { className: "oc-thread", "aria-label": `Chat with ${chat.visitor.name}`, children: [_jsxs("header", { className: "oc-head", children: [back, _jsxs("div", { className: "oc-who", children: [_jsx("strong", { className: "oc-name", children: chat.visitor.name }), _jsx("a", { className: "oc-email", href: mailto(chat.visitor.email), children: chat.visitor.email }), _jsxs("span", { className: "oc-presence", children: [closed ? "Closed" : online ? "Online" : "Left", chat.visitor.topic ? ` · ${chat.visitor.topic}` : ""] })] }), !closed && closing === "no" && (_jsx("button", { type: "button", className: "oc-button oc-danger", onClick: () => setClosing("asking"), children: "Close chat" }))] }), !closed && closing !== "no" && (_jsxs("div", { className: "oc-confirm", children: [_jsxs("label", { children: [_jsx("input", { type: "checkbox", checked: transcript, onChange: (e) => setTranscript(e.target.checked) }), " ", "Email the visitor a transcript"] }), _jsxs("span", { className: "oc-confirm-actions", children: [_jsx("button", { type: "button", className: "oc-link", 
+    return (_jsxs("section", { className: "oc-thread", "aria-label": `Chat with ${chat.visitor.name}`, children: [_jsxs("header", { className: "oc-head", children: [back, _jsxs("div", { className: "oc-who", children: [_jsx("strong", { className: "oc-name", children: chat.visitor.name }), _jsx("a", { className: "oc-email", href: mailto(chat.visitor.email), children: chat.visitor.email }), _jsxs("span", { className: "oc-presence", children: [closed ? "Closed" : online ? "Reading now" : "Away", chat.visitor.topic ? ` · ${chat.visitor.topic}` : ""] })] }), !closed && closing === "no" && (_jsx("button", { type: "button", className: "oc-button oc-danger", onClick: () => setClosing("asking"), children: "Close chat" }))] }), !closed && closing !== "no" && (_jsxs("div", { className: "oc-confirm", children: [_jsxs("label", { children: [_jsx("input", { type: "checkbox", checked: transcript, onChange: (e) => setTranscript(e.target.checked) }), " ", "Email the visitor a transcript"] }), _jsxs("span", { className: "oc-confirm-actions", children: [_jsx("button", { type: "button", className: "oc-link", 
                                 // Too late to cancel once the request has gone.
                                 disabled: closing === "working", onClick: () => setClosing("no"), children: "Cancel" }), _jsx("button", { type: "button", className: "oc-button oc-danger", disabled: closing === "working", onClick: close, children: closing === "working" ? "Closing…" : "Close chat" })] })] })), _jsxs("div", { className: "oc-body", children: [_jsxs("div", { className: "oc-conversation", children: [_jsx("div", { ref: scrollRef, className: "oc-messages", role: "log", onScroll: (e) => {
                                     const el = e.currentTarget;
@@ -93,8 +95,8 @@ function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, re
                                     e.preventDefault();
                                     void send();
                                 }, children: [!online && (_jsx("p", { className: "oc-hint", children: replyEmail
-                                            ? "The visitor has left. Your reply will be emailed to them."
-                                            : "The visitor has left. They'll only see your reply if they come back." })), _jsxs("div", { className: "oc-compose-row", children: [_jsx("textarea", { className: "oc-input", "aria-label": "Reply", placeholder: touch ? "Write a reply" : "Write a reply. Enter sends, Shift+Enter for a new line.", rows: 2, value: draft, readOnly: sending, onChange: (e) => setDraft(chatId, e.target.value), onKeyDown: (e) => {
+                                            ? "The visitor isn't looking at the chat. If they don't open it, your reply will be emailed to them."
+                                            : "The visitor isn't looking at the chat. They'll see your reply if they open it." })), _jsxs("div", { className: "oc-compose-row", children: [_jsx("textarea", { className: "oc-input", "aria-label": "Reply", placeholder: touch ? "Write a reply" : "Write a reply. Enter sends, Shift+Enter for a new line.", rows: 2, value: draft, readOnly: sending, onChange: (e) => setDraft(chatId, e.target.value), onKeyDown: (e) => {
                                                     // On-screen keyboards have no Shift+Enter, so there Enter
                                                     // adds a line. Nor while a character is being composed.
                                                     if (touch || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) {
@@ -122,19 +124,6 @@ function useTouchScreen() {
         return () => query.removeEventListener("change", update);
     }, []);
     return touch;
-}
-/** Show "(2) " in front of the page title while chats are waiting. */
-function useTitleCount(count) {
-    useEffect(() => {
-        if (count <= 0)
-            return;
-        const prefix = `(${count}) `;
-        document.title = prefix + document.title;
-        return () => {
-            if (document.title.startsWith(prefix))
-                document.title = document.title.slice(prefix.length);
-        };
-    }, [count]);
 }
 function mailto(email) {
     // Encoded so an address can't add headers or a body to the link.

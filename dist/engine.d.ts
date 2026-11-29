@@ -67,6 +67,12 @@ export declare class ChatEngine {
     private readonly escalationMessage;
     private readonly aiResumeAfterMs;
     private readonly activeWithinMs;
+    /**
+     * When each chat's widget last polled, on screen or not. `lastSeenAt` only
+     * moves while the chat is being read, so on its own it would call a visitor
+     * waiting with the panel shut gone. Per process: after a restart it refills.
+     */
+    private readonly polledAt;
     /** Threads already unlocked in this process — see {@link ensureThreadOpen}. */
     private readonly ensuredOpen;
     /** In-flight thread revivals, keyed by session id — see {@link reviveThread}. */
@@ -131,17 +137,22 @@ export declare class ChatEngine {
      */
     handleWebhookUpdate(update: unknown): Promise<boolean>;
     /**
-     * Poll for messages the visitor hasn't seen yet, plus the live status. Also
-     * records the visitor as "seen" now (a present visitor is polling/heartbeating)
-     * — the disconnect detector keys off this.
+     * Poll for messages the visitor hasn't fetched yet, plus the live status. Also
+     * records the visitor as "seen" now, which {@link flushUnseen} keys off.
+     * Pass `seen: false` when the chat isn't on screen, so replies it fetches can
+     * still be emailed. `history` includes the visitor's own messages, for a
+     * widget that is showing the chat from scratch.
      */
-    poll(sessionId: string, after?: number): Promise<{
+    poll(sessionId: string, after?: number, opts?: {
+        seen?: boolean;
+        history?: boolean;
+    }): Promise<{
         status: ChatSession["status"];
         messages: ChatMessage[];
     }>;
     /**
-     * Email visitors who disconnected (no poll for >= thresholdMs) the agent/AI
-     * replies they never saw. Idempotent via `notifiedAt`. Call from a cron.
+     * Email visitors who haven't had the chat on screen for >= thresholdMs the
+     * agent/AI replies they never saw. Idempotent via `notifiedAt`. Call from a cron.
      * Returns how many sessions were emailed.
      */
     flushUnseen(thresholdMs: number): Promise<number>;

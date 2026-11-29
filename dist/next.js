@@ -70,7 +70,37 @@ async function handleChat(getEngine, req, options) {
             if (!visitor)
                 return json({ error: "name and a valid email are required" }, 400);
             const { sessionId } = await engine.startSession(visitor);
+            try {
+                await options.onSessionStarted?.(sessionId, req);
+            }
+            catch (err) {
+                // The chat exists and works; only the host's bookkeeping failed.
+                console.error("[chatkit] onSessionStarted failed:", err);
+            }
             return json({ sessionId });
+        }
+        if (action === "resume") {
+            // Never on a client's say-so: both come from the host's own sign-in.
+            if (!options.resolveVisitor || !options.resumeSession) {
+                return json({ error: "unknown action" }, 400);
+            }
+            if (!(await options.resolveVisitor(req)))
+                return json({ error: "unauthorized" }, 401);
+            const ownedId = await options.resumeSession(req);
+            const owned = ownedId ? await openChat(engine, ownedId) : null;
+            if (!owned)
+                return json({ sessionId: null });
+            // The widget keeps the chat it is on unless the account's one is newer:
+            // the host may not have recorded it.
+            const { sessionId: currentId } = body;
+            let chosen = owned;
+            if (typeof currentId === "string" && currentId && currentId !== owned.sessionId) {
+                const current = await openChat(engine, currentId);
+                if (current && current.activeAt >= owned.activeAt)
+                    chosen = current;
+            }
+            // `seenAt`: replies after this haven't been on any of their screens.
+            return json({ sessionId: chosen.sessionId, seenAt: chosen.seenAt });
         }
         if (action === "send") {
             const { sessionId, text } = body;
@@ -108,6 +138,21 @@ async function handleChat(getEngine, req, options) {
         return json({ error: "internal error" }, 500);
     }
 }
+/** A chat that exists and isn't closed, with when it was last written in. */
+async function openChat(engine, sessionId) {
+    try {
+        const { session, messages } = await engine.getConversation(sessionId);
+        if (session.status === "closed")
+            return null;
+        const activeAt = messages.reduce((at, m) => Math.max(at, m.createdAt), session.createdAt);
+        return { sessionId, activeAt, seenAt: session.lastSeenAt ?? 0 };
+    }
+    catch (err) {
+        if (err instanceof ChatSessionNotFound)
+            return null;
+        throw err;
+    }
+}
 async function handlePoll(getEngine, req) {
     const url = new URL(req.url);
     const sessionId = url.searchParams.get("sessionId");
@@ -116,7 +161,10 @@ async function handlePoll(getEngine, req) {
         return json({ error: "sessionId required" }, 400);
     try {
         const engine = await getEngine();
-        const result = await engine.poll(sessionId, after);
+        // Widgets before 0.11 send nothing: their polls count as seen, as before.
+        const seen = url.searchParams.get("seen") !== "0";
+        const history = url.searchParams.get("history") === "1";
+        const result = await engine.poll(sessionId, after, { seen, history });
         return json(result);
     }
     catch (err) {

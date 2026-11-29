@@ -8,6 +8,7 @@ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-run
  * app and point `apiBase` at the routes created with `chatkit/next`.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isAttended, usePageAttended, usePageVisible, useTitleCount } from "./browser.js";
 import { playBoop } from "./sound.js";
 export { playBoop };
 /**
@@ -22,7 +23,8 @@ export function isChatMuted(storageKey = "chatkit:session") {
         return false;
     }
 }
-export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat with us", subtitle: subtitleProp = "We typically reply in a few minutes", greeting: greetingProp, accentColor: accentColorProp = "#0f172a", launcherLabel: launcherLabelProp = "Live Chat", launcherVariant = "accent", aiLabel: aiLabelProp = "Assistant", position: positionProp = "bottom-right", pollIntervalMs = 4000, storageKey = "chatkit:session", configUrl, visitor: visitorProp, hideLauncher = false, open: controlledOpen, onOpenChange, onUnreadChange, onChatStarted, }) {
+const RESUME_TIMEOUT_MS = 8_000;
+export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat with us", subtitle: subtitleProp = "We typically reply in a few minutes", greeting: greetingProp, accentColor: accentColorProp = "#0f172a", launcherLabel: launcherLabelProp = "Live Chat", launcherVariant = "accent", aiLabel: aiLabelProp = "Assistant", position: positionProp = "bottom-right", pollIntervalMs = 4000, storageKey = "chatkit:session", configUrl, visitor: visitorProp, hideLauncher = false, open: controlledOpen, onOpenChange, onUnreadChange, openOnReply = false, resume = false, notice, onChatStarted, }) {
     // When configUrl is set, stay hidden until the runtime config says enabled.
     const [enabled, setEnabled] = useState(!configUrl);
     // Theming/config overrides fetched at runtime from configUrl (take precedence over props).
@@ -52,6 +54,8 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     const [emailState, setEmailState] = useState("idle");
     const afterRef = useRef(0);
     const seenIds = useRef(new Set());
+    /** Messages typed into this widget and shown, awaiting the server's copy. */
+    const sentHere = useRef(new Map());
     const scrollRef = useRef(null);
     const audioCtxRef = useRef(null);
     const armedRef = useRef(false); // suppress sound/unread on the first (history) sync
@@ -59,6 +63,28 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     const openRef = useRef(open);
     const mutedRef = useRef(muted);
     const mutedKey = `${storageKey}:muted`;
+    /** The chat on screen now, for answers that arrive after it has changed. */
+    const sessionRef = useRef(sessionId);
+    sessionRef.current = sessionId;
+    /** Until the server has been asked, don't start a chat they may already have. */
+    const [resumeChecked, setResumeChecked] = useState(false);
+    const resumeCheckedRef = useRef(false);
+    /** A check is in flight; `resumeChecks` counts the finished ones. */
+    const resumePendingRef = useRef(false);
+    const [resumeChecks, setResumeChecks] = useState(0);
+    const busyRef = useRef(busy);
+    busyRef.current = busy;
+    /** Holds the time of the newest staff reply the visitor has had on screen. */
+    const seenKey = `${storageKey}:seen`;
+    /** Staff replies not yet on screen. */
+    const [pending, setPending] = useState(0);
+    const visible = usePageVisible();
+    const attended = usePageAttended();
+    const setOpenRef = useRef(setOpen);
+    setOpenRef.current = setOpen;
+    const openOnReplyRef = useRef(openOnReply);
+    openOnReplyRef.current = openOnReply;
+    useTitleCount(openOnReply ? pending : 0);
     useEffect(() => {
         openRef.current = open;
     }, [open]);
@@ -168,42 +194,103 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
         };
     }, [configUrl]);
     const mergeMessages = useCallback((incoming, notify = false) => {
-        const fresh = incoming.filter((m) => !seenIds.current.has(m.id));
-        if (fresh.length === 0)
-            return;
-        let gotIncoming = false;
-        for (const m of fresh) {
+        const fresh = incoming.filter((m) => {
+            if (seenIds.current.has(m.id))
+                return false;
             seenIds.current.add(m.id);
+            // The browser's clock mustn't move where the next poll starts.
+            if (m.id.startsWith("local-")) {
+                sentHere.current.set(m.text, (sentHere.current.get(m.text) ?? 0) + 1);
+                return true;
+            }
             if (m.createdAt > afterRef.current)
                 afterRef.current = m.createdAt;
-            if (m.role === "ai" || m.role === "agent")
-                gotIncoming = true;
-        }
+            if (m.role !== "visitor")
+                return true;
+            // Drop one server copy for each message shown as it was sent. Any other
+            // came from the visitor's other device.
+            const waiting = sentHere.current.get(m.text) ?? 0;
+            if (waiting === 0)
+                return true;
+            sentHere.current.set(m.text, waiting - 1);
+            return false;
+        });
+        if (fresh.length === 0)
+            return;
+        const gotIncoming = fresh.some((m) => m.role === "ai" || m.role === "agent");
         setMessages((prev) => [...prev, ...fresh].sort((a, b) => a.createdAt - b.createdAt));
         if (notify && gotIncoming) {
             if (!mutedRef.current)
                 boop();
             if (!openRef.current)
                 setUnread(true);
+            announce(fresh.filter((m) => m.role === "agent").length);
         }
     }, []);
+    /** A person replied: open the panel and count it until it's on screen. */
+    function announce(replies) {
+        if (!openOnReplyRef.current || replies === 0)
+            return;
+        if (openRef.current && isAttended())
+            return;
+        setPending((n) => n + replies);
+        if (!openRef.current)
+            setOpenRef.current(true);
+    }
+    // A reply is seen once the panel is open in the window being used.
+    useEffect(() => {
+        if (!open || !isAttended())
+            return;
+        setPending(0);
+        const latest = latestReply(messages);
+        if (latest > 0 && latest > (readSeen(seenKey) ?? -1))
+            writeSeen(seenKey, latest);
+    }, [open, attended, messages, seenKey]);
     const poll = useCallback(async () => {
         if (!sessionId)
             return;
         try {
-            const res = await fetch(`${apiBase}/poll?sessionId=${encodeURIComponent(sessionId)}&after=${afterRef.current}`);
+            // `seen` tells the server whether this counts as the visitor reading, so
+            // a reply nobody saw can still be emailed.
+            const seen = openRef.current && isAttended() ? 1 : 0;
+            // Until one sync has worked, ask for the whole chat. The visitor's side is
+            // wanted then (a reload, another device), and always when the chat is
+            // shared between devices.
+            const synced = armedRef.current;
+            const after = synced ? afterRef.current : 0;
+            const whole = resume || !synced ? "&history=1" : "";
+            const res = await fetch(`${apiBase}/poll?sessionId=${encodeURIComponent(sessionId)}&after=${after}&seen=${seen}${whole}`);
             if (!res.ok)
                 return;
             const data = (await res.json());
+            // Switched to another chat while this was on its way.
+            if (sessionRef.current !== sessionId)
+                return;
             setStatus(data.status);
             // Don't sound/badge the first sync (it loads history); arm afterwards.
-            mergeMessages(data.messages, armedRef.current);
+            const history = !armedRef.current;
+            mergeMessages(data.messages, !history);
             armedRef.current = true;
+            if (!history)
+                return;
+            // Replies that landed while the page was closed.
+            const last = readSeen(seenKey);
+            if (last === null) {
+                // Nothing recorded yet (an older chat): treat what's here as seen.
+                writeSeen(seenKey, latestReply(data.messages));
+                return;
+            }
+            const missed = data.messages.filter((m) => m.role === "agent" && m.createdAt > last).length;
+            if (missed > 0 && !(openRef.current && isAttended())) {
+                setUnread(!openRef.current);
+                announce(missed);
+            }
         }
         catch {
             /* transient network error — next tick retries */
         }
-    }, [apiBase, sessionId, mergeMessages]);
+    }, [apiBase, sessionId, mergeMessages, seenKey, resume]);
+    const hasVisitor = !!visitorProp;
     // Poll while a chat is active. Runs even when the bubble is closed (a slower
     // heartbeat) so the server knows the visitor is still present (last-seen) and
     // can show the unread dot / play a sound on incoming replies. When the tab is
@@ -211,11 +298,91 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     useEffect(() => {
         if (phase !== "chat" || !sessionId || status === "closed")
             return;
+        // What has been read on other devices is needed before the first sync.
+        if (resume && hasVisitor && !resumeChecked)
+            return;
         poll();
         const interval = open ? pollIntervalMs : Math.max(pollIntervalMs * 6, 20000);
         const t = setInterval(poll, interval);
         return () => clearInterval(t);
-    }, [open, phase, sessionId, status, pollIntervalMs, poll]);
+        // `visible`, `attended`: check straight away on coming back.
+    }, [open, visible, attended, phase, sessionId, status, pollIntervalMs, poll, resume, hasVisitor, resumeChecked]);
+    // Pick up the visitor's open chat if it isn't the one remembered here.
+    useEffect(() => {
+        if (!resume || !visitorProp || !enabled)
+            return;
+        // The first check runs even in a hidden tab: polling waits for it.
+        if (!visible && resumeCheckedRef.current)
+            return;
+        let cancelled = false;
+        resumePendingRef.current = true;
+        void (async () => {
+            const asked = sessionRef.current ?? storedSessionId(storageKey);
+            try {
+                const res = await fetch(apiBase, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "resume", ...(asked ? { sessionId: asked } : {}) }),
+                    // A request that never answers mustn't keep the chat from starting.
+                    signal: AbortSignal.timeout(RESUME_TIMEOUT_MS),
+                });
+                if (!res.ok)
+                    return;
+                const data = (await res.json());
+                // Not while a message is on its way, or a chat is being started.
+                if (cancelled || busyRef.current || startingRef.current || !data.sessionId)
+                    return;
+                // The chat changed while this was in flight.
+                if ((sessionRef.current ?? asked) !== asked)
+                    return;
+                const seenAt = data.seenAt ?? 0;
+                if (data.sessionId !== asked)
+                    adopt(data.sessionId, seenAt);
+                // Read on another device: not news here.
+                else if (seenAt > (readSeen(seenKey) ?? 0))
+                    writeSeen(seenKey, seenAt);
+            }
+            catch {
+                /* offline: carry on with what's here */
+            }
+            finally {
+                if (!cancelled) {
+                    resumePendingRef.current = false;
+                    resumeCheckedRef.current = true;
+                    setResumeChecked(true);
+                    setResumeChecks((n) => n + 1);
+                }
+            }
+        })();
+        return () => {
+            cancelled = true;
+            resumePendingRef.current = false;
+        };
+        // The visitor object is rebuilt each render; its address is what matters.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [resume, visitorProp?.email, enabled, visible, open, apiBase]);
+    /** Show a different chat of this visitor's in place of the current one. */
+    function adopt(id, seenAt) {
+        sessionRef.current = id;
+        writeSeen(seenKey, seenAt);
+        try {
+            localStorage.setItem(storageKey, JSON.stringify({ sessionId: id, visitor: visitorProp }));
+        }
+        catch {
+            /* ignore */
+        }
+        seenIds.current = new Set();
+        sentHere.current = new Map();
+        afterRef.current = 0;
+        armedRef.current = false;
+        setMessages([]);
+        setStatus("ai");
+        setEmailState("idle");
+        setPending(0);
+        setUnread(false);
+        setPhase("chat");
+        setSessionId(id);
+    }
     // Keep scrolled to the latest message.
     useEffect(() => {
         scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
@@ -236,6 +403,8 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
                 setError(data.error ?? "Could not start the chat. Please try again.");
                 return;
             }
+            // A new chat: every reply from here on is one to be seen.
+            writeSeen(seenKey, 0);
             setSessionId(data.sessionId);
             setStatus("ai");
             try {
@@ -275,12 +444,15 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     }
     // Auto-start once the panel opens and identity is already known (logged-in).
     useEffect(() => {
+        // Opening the panel asks again: they may have started a chat elsewhere.
+        if (resume && (!resumeChecked || resumePendingRef.current))
+            return;
         if (visitorProp && open && !sessionId && !startingRef.current) {
             void doStart({ name: visitorProp.name, email: visitorProp.email });
         }
         // doStart is stable enough for this guard-driven effect.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [visitorProp, open, sessionId]);
+    }, [visitorProp, open, sessionId, resume, resumeChecked, resumeChecks]);
     async function sendMessage(e) {
         e.preventDefault();
         const text = input.trim();
@@ -339,11 +511,13 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
         }
         try {
             localStorage.removeItem(storageKey);
+            localStorage.removeItem(seenKey);
         }
         catch {
             /* ignore */
         }
         seenIds.current = new Set();
+        sentHere.current = new Map();
         afterRef.current = 0;
         armedRef.current = false;
         setMessages([]);
@@ -353,6 +527,7 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
         setInput("");
         setEmailState("idle");
         setUnread(false);
+        setPending(0);
         setPhase("form");
     }
     function handleReset() {
@@ -379,7 +554,7 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
         : status === "closed"
             ? "This chat has ended"
             : subtitle;
-    return (_jsxs("div", { style: { position: "fixed", bottom: 20, zIndex: 2147483000, ...side }, children: [_jsx("style", { children: KEYFRAMES }), open && (_jsxs("div", { style: { ...panelStyle(accentColor), bottom: hideLauncher ? 0 : 72 }, role: "dialog", "aria-label": title, children: [_jsxs("header", { style: headerStyle(accentColor), children: [_jsxs("div", { children: [_jsx("div", { style: { fontWeight: 600, fontSize: 15 }, children: title }), _jsx("div", { style: { fontSize: 12, opacity: 0.8 }, children: headerSub })] }), _jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, marginRight: -6 }, children: [phase === "chat" && (_jsxs(_Fragment, { children: [_jsx("button", { "aria-label": muted ? "Unmute notifications" : "Mute notifications", title: muted ? "Unmute" : "Mute", onClick: toggleMute, style: iconBtn, children: muted ? _jsx(MuteIcon, {}) : _jsx(SoundIcon, {}) }), _jsx("button", { "aria-label": "Start over", title: "Start over", onClick: handleReset, style: iconBtn, children: _jsx(RefreshIcon, {}) })] })), _jsx("button", { "aria-label": "Close chat", onClick: () => setOpen(false), style: iconBtn, children: _jsx(CloseIcon, {}) })] })] }), phase === "form" ? (_jsxs("form", { onSubmit: startChat, style: formStyle, children: [_jsx("p", { style: { margin: "0 0 4px", fontSize: 13, color: "#475569" }, children: "Tell us who you are and we'll get started." }), _jsx("input", { className: "ck-field", style: inputStyle, placeholder: "Your name", value: name, onChange: (e) => setName(e.target.value), autoComplete: "name", required: true }), _jsx("input", { className: "ck-field", style: inputStyle, type: "email", placeholder: "Your email", value: email, onChange: (e) => setEmail(e.target.value), autoComplete: "email", required: true }), _jsx("textarea", { className: "ck-field", style: { ...inputStyle, minHeight: 64, resize: "vertical" }, placeholder: "What can we help with? (optional)", value: topic, onChange: (e) => setTopic(e.target.value) }), error && _jsx("div", { style: errorStyle, children: error }), _jsx("button", { type: "submit", disabled: busy, style: primaryBtn(accentColor), children: busy ? "Starting…" : "Start chat" })] })) : (_jsxs(_Fragment, { children: [_jsxs("div", { ref: scrollRef, style: messagesStyle, children: [resolvedGreeting && messages.length === 0 && (_jsx(Bubble, { role: "ai", text: resolvedGreeting, aiLabel: aiLabel, accentColor: accentColor })), messages.map((m) => (_jsx(Bubble, { role: m.role, text: m.text, authorName: m.authorName, aiLabel: aiLabel, accentColor: accentColor }, m.id)))] }), status === "closed" ? (_jsxs("div", { style: {
+    return (_jsxs("div", { style: { position: "fixed", bottom: 20, zIndex: 2147483000, ...side }, children: [_jsx("style", { children: KEYFRAMES }), open && (_jsxs("div", { style: { ...panelStyle(accentColor), bottom: hideLauncher ? 0 : 72 }, role: "dialog", "aria-label": title, children: [_jsxs("header", { style: headerStyle(accentColor), children: [_jsxs("div", { children: [_jsx("div", { style: { fontWeight: 600, fontSize: 15 }, children: title }), _jsx("div", { style: { fontSize: 12, opacity: 0.8 }, children: headerSub })] }), _jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, marginRight: -6 }, children: [phase === "chat" && (_jsxs(_Fragment, { children: [_jsx("button", { "aria-label": muted ? "Unmute notifications" : "Mute notifications", title: muted ? "Unmute" : "Mute", onClick: toggleMute, style: iconBtn, children: muted ? _jsx(MuteIcon, {}) : _jsx(SoundIcon, {}) }), _jsx("button", { "aria-label": "Start over", title: "Start over", onClick: handleReset, style: iconBtn, children: _jsx(RefreshIcon, {}) })] })), _jsx("button", { "aria-label": "Close chat", onClick: () => setOpen(false), style: iconBtn, children: _jsx(CloseIcon, {}) })] })] }), phase === "form" ? (_jsxs("form", { onSubmit: startChat, style: formStyle, children: [_jsx("p", { style: { margin: "0 0 4px", fontSize: 13, color: "#475569" }, children: "Tell us who you are and we'll get started." }), _jsx("input", { className: "ck-field", style: inputStyle, placeholder: "Your name", value: name, onChange: (e) => setName(e.target.value), autoComplete: "name", required: true }), _jsx("input", { className: "ck-field", style: inputStyle, type: "email", placeholder: "Your email", value: email, onChange: (e) => setEmail(e.target.value), autoComplete: "email", required: true }), _jsx("textarea", { className: "ck-field", style: { ...inputStyle, minHeight: 64, resize: "vertical" }, placeholder: "What can we help with? (optional)", value: topic, onChange: (e) => setTopic(e.target.value) }), error && _jsx("div", { style: errorStyle, children: error }), _jsx("button", { type: "submit", disabled: busy, style: primaryBtn(accentColor), children: busy ? "Starting…" : "Start chat" })] })) : (_jsxs(_Fragment, { children: [_jsxs("div", { ref: scrollRef, style: messagesStyle, children: [resolvedGreeting && messages.length === 0 && (_jsx(Bubble, { role: "ai", text: resolvedGreeting, aiLabel: aiLabel, accentColor: accentColor })), messages.map((m) => (_jsx(Bubble, { role: m.role, text: m.text, authorName: m.authorName, aiLabel: aiLabel, accentColor: accentColor }, m.id)))] }), notice, status === "closed" ? (_jsxs("div", { style: {
                                     padding: 12,
                                     borderTop: "1px solid #e2e8f0",
                                     display: "flex",
@@ -416,6 +591,35 @@ function localMessage(sessionId, role, text) {
 }
 function isEmail(s) {
     return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.trim());
+}
+function storedSessionId(storageKey) {
+    try {
+        const raw = localStorage.getItem(storageKey);
+        return raw ? (JSON.parse(raw).sessionId ?? null) : null;
+    }
+    catch {
+        return null;
+    }
+}
+function latestReply(messages) {
+    return messages.reduce((at, m) => (m.role === "agent" ? Math.max(at, m.createdAt) : at), 0);
+}
+function readSeen(key) {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw === null ? null : Number(raw) || 0;
+    }
+    catch {
+        return null; // storage blocked: nothing survives a reload anyway
+    }
+}
+function writeSeen(key, at) {
+    try {
+        localStorage.setItem(key, String(at));
+    }
+    catch {
+        /* ignore */
+    }
 }
 // --- styles ------------------------------------------------------------------
 const KEYFRAMES = `

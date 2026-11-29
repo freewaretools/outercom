@@ -22,6 +22,12 @@ const CLIENT_ROLES = ["ai", "agent", "system"];
  */
 export class ChatEngine {
     constructor(opts) {
+        /**
+         * When each chat's widget last polled, on screen or not. `lastSeenAt` only
+         * moves while the chat is being read, so on its own it would call a visitor
+         * waiting with the panel shut gone. Per process: after a restart it refills.
+         */
+        this.polledAt = new Map();
         /** Threads already unlocked in this process — see {@link ensureThreadOpen}. */
         this.ensuredOpen = new Set();
         /** In-flight thread revivals, keyed by session id — see {@link reviveThread}. */
@@ -246,24 +252,31 @@ export class ChatEngine {
         return true;
     }
     /**
-     * Poll for messages the visitor hasn't seen yet, plus the live status. Also
-     * records the visitor as "seen" now (a present visitor is polling/heartbeating)
-     * — the disconnect detector keys off this.
+     * Poll for messages the visitor hasn't fetched yet, plus the live status. Also
+     * records the visitor as "seen" now, which {@link flushUnseen} keys off.
+     * Pass `seen: false` when the chat isn't on screen, so replies it fetches can
+     * still be emailed. `history` includes the visitor's own messages, for a
+     * widget that is showing the chat from scratch.
      */
-    async poll(sessionId, after = 0) {
+    async poll(sessionId, after = 0, opts = {}) {
         const session = await this.requireSession(sessionId);
         const messages = await this.storage.getMessages(sessionId, {
             after,
-            roles: CLIENT_ROLES,
+            roles: opts.history ? [...CLIENT_ROLES, "visitor"] : CLIENT_ROLES,
         });
         if (session.status !== "closed") {
+            if (this.polledAt.size >= MAX_ENSURED_THREADS)
+                this.polledAt.clear();
+            this.polledAt.set(sessionId, Date.now());
+        }
+        if (session.status !== "closed" && opts.seen !== false) {
             await this.storage.updateSession(sessionId, { lastSeenAt: Date.now() });
         }
         return { status: session.status, messages };
     }
     /**
-     * Email visitors who disconnected (no poll for >= thresholdMs) the agent/AI
-     * replies they never saw. Idempotent via `notifiedAt`. Call from a cron.
+     * Email visitors who haven't had the chat on screen for >= thresholdMs the
+     * agent/AI replies they never saw. Idempotent via `notifiedAt`. Call from a cron.
      * Returns how many sessions were emailed.
      */
     async flushUnseen(thresholdMs) {
@@ -407,7 +420,8 @@ export class ChatEngine {
     /** Is this (other) chat still in use? Recently seen, and not closed. */
     isActive(s) {
         return (s.status !== "closed" &&
-            Date.now() - (s.lastSeenAt ?? s.createdAt) < this.activeWithinMs);
+            Date.now() - Math.max(s.lastSeenAt ?? s.createdAt, this.polledAt.get(s.id) ?? 0) <
+                this.activeWithinMs);
     }
     /**
      * A chat ended: mark its thread finished — unless another chat on the same

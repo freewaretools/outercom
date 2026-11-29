@@ -130,6 +130,37 @@ export function markRead(state: ReadState, key: string, at: number): ReadState {
 
 // --- alerts ------------------------------------------------------------------
 
+const MAX_SOUNDED = 200
+
+/**
+ * `stored` is what has been sounded so far (JSON, or null). `fresh` says whether
+ * any of `chats` has news since then; `record` is what to store afterwards.
+ */
+export function recordSounded(
+  stored: string | null,
+  chats: InboxItem[]
+): { fresh: boolean; record: string } {
+  let sounded: Record<string, number> = {}
+  try {
+    const parsed: unknown = JSON.parse(stored ?? "{}")
+    if (parsed && typeof parsed === "object") sounded = parsed as Record<string, number>
+  } catch {
+    /* unreadable: start again */
+  }
+  let fresh = false
+  for (const chat of chats) {
+    const key = chatKey(chat)
+    const at = chat.lastVisitorAt ?? chat.createdAt
+    if (at <= (sounded[key] ?? -1)) continue
+    sounded[key] = at
+    fresh = true
+  }
+  const newest = Object.entries(sounded)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_SOUNDED)
+  return { fresh, record: JSON.stringify(Object.fromEntries(newest)) }
+}
+
 /**
  * Chats that newly need a person: handed over, or written to again while
  * waiting. `alerted` is updated in place, so each is returned once.

@@ -22,7 +22,7 @@ import {
   type ReadState,
 } from "./inbox-state.js"
 import type { InboxSourceState } from "./inbox-handler"
-import { playBoop } from "./sound.js"
+import { claimSound, showChatNotifications, useBoop, usePageVisible } from "./browser.js"
 import type { ChatMessage, ChatStatus } from "./types"
 
 export interface UseInboxOptions {
@@ -82,13 +82,13 @@ export function useInbox(options: UseInboxOptions = {}) {
   const [read, setRead] = useState<ReadState | null>(null)
   const [muted, setMuted] = useState(false)
   const [notifications, setNotifications] = useState<NotificationState>("unsupported")
-  const [visible, setVisible] = useState(true)
+  const visible = usePageVisible()
+  const boop = useBoop()
   /** Server time minus browser time, from the `Date` response header. */
   const [clockOffset, setClockOffset] = useState(0)
 
   const selectedRef = useRef<string | null>(null)
   const mutedRef = useRef(muted)
-  const audioRef = useRef<AudioContext | null>(null)
   const alertedRef = useRef(new Map<string, number>())
   /** Sources that have answered once: their chats can be news from then on. */
   const knownSourcesRef = useRef(new Set<string>())
@@ -156,31 +156,6 @@ export function useInbox(options: UseInboxOptions = {}) {
     setNotifications(await Notification.requestPermission())
   }, [])
 
-  // Browsers only allow sound after the page has been interacted with.
-  useEffect(() => {
-    const arm = () => {
-      try {
-        audioRef.current ??= new AudioContext()
-        if (audioRef.current.state === "suspended") void audioRef.current.resume()
-      } catch {
-        /* no audio */
-      }
-    }
-    window.addEventListener("pointerdown", arm)
-    window.addEventListener("keydown", arm)
-    return () => {
-      window.removeEventListener("pointerdown", arm)
-      window.removeEventListener("keydown", arm)
-    }
-  }, [])
-
-  useEffect(() => {
-    const update = () => setVisible(!document.hidden)
-    update()
-    document.addEventListener("visibilitychange", update)
-    return () => document.removeEventListener("visibilitychange", update)
-  }, [])
-
   const select = useCallback((key: string | null) => {
     // Choosing the open chat again must not blank it: nothing would reload it.
     if (key === selectedRef.current) return
@@ -192,27 +167,12 @@ export function useInbox(options: UseInboxOptions = {}) {
 
   const alertFor = useCallback((chats: InboxItem[]) => {
     if (chats.length === 0) return
-    const ctx = audioRef.current
-    if (!mutedRef.current && ctx?.state === "running") playBoop(ctx)
-    if (!document.hidden || typeof Notification === "undefined") return
-    if (Notification.permission !== "granted") return
-    for (const chat of chats) {
-      try {
-        const note = new Notification(chat.visitor.name, {
-          body: chat.lastMessage?.text.slice(0, 140),
-          // One per chat, replaced as it grows.
-          tag: chatKey(chat),
-        })
-        note.onclick = () => {
-          window.focus()
-          select(chatKey(chat))
-          note.close()
-        }
-      } catch {
-        /* some browsers only allow notifications from a service worker */
-      }
-    }
-  }, [select])
+    if (!mutedRef.current) boop(() => claimSound(storageKey, chats))
+    showChatNotifications(
+      chats.map((c) => ({ key: chatKey(c), title: c.visitor.name, body: c.lastMessage?.text })),
+      select
+    )
+  }, [boop, select, storageKey])
 
   // --- loading ---------------------------------------------------------------
 

@@ -8,7 +8,7 @@ export default function Home() {
         This page is the visitor&apos;s side. Open <a href="/inbox" target="_blank">the inbox</a> in
         another tab, then start a chat here and ask for a person.
       </p>
-      <ChatWidget />
+      <ChatWidget openOnReply />
     </main>
   )
 }
