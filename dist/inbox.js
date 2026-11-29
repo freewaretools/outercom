@@ -6,8 +6,8 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  * themed with `--oc-*` variables.
  */
 import { useEffect, useRef, useState } from "react";
-import { activityOf, chatKey, isOnline } from "./inbox-state";
-import { useInbox, } from "./use-inbox";
+import { activityOf, chatKey, isOnline } from "./inbox-state.js";
+import { useInbox, } from "./use-inbox.js";
 export { useInbox };
 const FILTERS = [
     ["needs-reply", "Needs reply"],
@@ -37,6 +37,7 @@ function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, re
     const [closing, setClosing] = useState("no");
     const [transcript, setTranscript] = useState(false);
     const scrollRef = useRef(null);
+    const touch = useTouchScreen();
     /** Follow new messages unless the reader has scrolled up. */
     const followRef = useRef(true);
     const conversation = inbox.conversation;
@@ -68,7 +69,7 @@ function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, re
         }
         catch (err) {
             // The draft is kept, to try again.
-            setNotice(chatId, { text: `Not sent. ${err.message}`, failed: true });
+            setNotice(chatId, { text: err.message, failed: true });
         }
     }
     async function close() {
@@ -80,10 +81,12 @@ function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, re
         }
         catch (err) {
             setClosing("asking");
-            setNotice(chatId, { text: `Not closed. ${err.message}`, failed: true });
+            setNotice(chatId, { text: `Couldn't close it. ${err.message}`, failed: true });
         }
     }
-    return (_jsxs("section", { className: "oc-thread", "aria-label": `Chat with ${chat.visitor.name}`, children: [_jsxs("header", { className: "oc-head", children: [back, _jsxs("div", { className: "oc-who", children: [_jsx("strong", { className: "oc-name", children: chat.visitor.name }), _jsx("a", { className: "oc-email", href: mailto(chat.visitor.email), children: chat.visitor.email }), _jsxs("span", { className: "oc-presence", children: [closed ? "Closed" : online ? "Online" : "Left", chat.visitor.topic ? ` · ${chat.visitor.topic}` : ""] })] }), !closed && closing === "no" && (_jsx("button", { type: "button", className: "oc-button oc-danger", onClick: () => setClosing("asking"), children: "Close chat" }))] }), !closed && closing !== "no" && (_jsxs("div", { className: "oc-confirm", children: [_jsxs("label", { children: [_jsx("input", { type: "checkbox", checked: transcript, onChange: (e) => setTranscript(e.target.checked) }), " ", "Email the visitor a transcript"] }), _jsxs("span", { className: "oc-confirm-actions", children: [_jsx("button", { type: "button", className: "oc-link", onClick: () => setClosing("no"), children: "Cancel" }), _jsx("button", { type: "button", className: "oc-button oc-danger", disabled: closing === "working", onClick: close, children: closing === "working" ? "Closing…" : "Close chat" })] })] })), _jsxs("div", { className: "oc-body", children: [_jsxs("div", { className: "oc-conversation", children: [_jsx("div", { ref: scrollRef, className: "oc-messages", role: "log", onScroll: (e) => {
+    return (_jsxs("section", { className: "oc-thread", "aria-label": `Chat with ${chat.visitor.name}`, children: [_jsxs("header", { className: "oc-head", children: [back, _jsxs("div", { className: "oc-who", children: [_jsx("strong", { className: "oc-name", children: chat.visitor.name }), _jsx("a", { className: "oc-email", href: mailto(chat.visitor.email), children: chat.visitor.email }), _jsxs("span", { className: "oc-presence", children: [closed ? "Closed" : online ? "Online" : "Left", chat.visitor.topic ? ` · ${chat.visitor.topic}` : ""] })] }), !closed && closing === "no" && (_jsx("button", { type: "button", className: "oc-button oc-danger", onClick: () => setClosing("asking"), children: "Close chat" }))] }), !closed && closing !== "no" && (_jsxs("div", { className: "oc-confirm", children: [_jsxs("label", { children: [_jsx("input", { type: "checkbox", checked: transcript, onChange: (e) => setTranscript(e.target.checked) }), " ", "Email the visitor a transcript"] }), _jsxs("span", { className: "oc-confirm-actions", children: [_jsx("button", { type: "button", className: "oc-link", 
+                                // Too late to cancel once the request has gone.
+                                disabled: closing === "working", onClick: () => setClosing("no"), children: "Cancel" }), _jsx("button", { type: "button", className: "oc-button oc-danger", disabled: closing === "working", onClick: close, children: closing === "working" ? "Closing…" : "Close chat" })] })] })), _jsxs("div", { className: "oc-body", children: [_jsxs("div", { className: "oc-conversation", children: [_jsx("div", { ref: scrollRef, className: "oc-messages", role: "log", onScroll: (e) => {
                                     const el = e.currentTarget;
                                     followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
                                 }, children: messages.map((m) => (_jsx(Message, { message: m, visitor: chat.visitor.name, aiLabel: aiLabel }, m.id))) }), inbox.conversationError && (_jsxs("div", { className: "oc-banner", role: "alert", children: ["Not up to date. ", inbox.conversationError] })), notice && (_jsx("div", { className: "oc-banner", role: notice.failed ? "alert" : "status", children: notice.text })), closed ? (_jsxs("div", { className: "oc-closed", children: ["This chat is closed. ", _jsx("a", { href: mailto(chat.visitor.email), children: "Email the visitor" }), draft.trim() && _jsxs("p", { className: "oc-unsent", children: ["Not sent: ", draft] })] })) : (_jsxs("form", { className: "oc-composer", onSubmit: (e) => {
@@ -91,10 +94,12 @@ function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, re
                                     void send();
                                 }, children: [!online && (_jsx("p", { className: "oc-hint", children: replyEmail
                                             ? "The visitor has left. Your reply will be emailed to them."
-                                            : "The visitor has left. They'll only see your reply if they come back." })), _jsxs("div", { className: "oc-compose-row", children: [_jsx("textarea", { className: "oc-input", "aria-label": "Reply", placeholder: "Write a reply. Enter sends, Shift+Enter for a new line.", rows: 2, value: draft, readOnly: sending, onChange: (e) => setDraft(chatId, e.target.value), onKeyDown: (e) => {
-                                                    // Not while an input method is still composing a character.
-                                                    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing)
+                                            : "The visitor has left. They'll only see your reply if they come back." })), _jsxs("div", { className: "oc-compose-row", children: [_jsx("textarea", { className: "oc-input", "aria-label": "Reply", placeholder: touch ? "Write a reply" : "Write a reply. Enter sends, Shift+Enter for a new line.", rows: 2, value: draft, readOnly: sending, onChange: (e) => setDraft(chatId, e.target.value), onKeyDown: (e) => {
+                                                    // On-screen keyboards have no Shift+Enter, so there Enter
+                                                    // adds a line. Nor while a character is being composed.
+                                                    if (touch || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) {
                                                         return;
+                                                    }
                                                     e.preventDefault();
                                                     void send();
                                                 } }), _jsx("button", { type: "submit", className: "oc-button oc-primary", disabled: sending || !draft.trim(), children: sending ? "Sending…" : "Send" })] })] }))] }), renderContext && _jsx("aside", { className: "oc-context", children: renderContext(chat) })] })] }));
@@ -105,6 +110,18 @@ function Message({ message, visitor, aiLabel, }) {
         return _jsx("p", { className: "oc-system", children: text });
     const who = role === "visitor" ? visitor : role === "ai" ? aiLabel : authorName || "Support";
     return (_jsxs("div", { className: "oc-message", "data-role": role, children: [_jsxs("span", { className: "oc-meta", children: [who, " \u00B7 ", clock(createdAt)] }), _jsx("div", { className: "oc-bubble", children: text })] }));
+}
+/** Whether the main pointer is a finger. */
+function useTouchScreen() {
+    const [touch, setTouch] = useState(false);
+    useEffect(() => {
+        const query = window.matchMedia("(pointer: coarse)");
+        const update = () => setTouch(query.matches);
+        update();
+        query.addEventListener("change", update);
+        return () => query.removeEventListener("change", update);
+    }, []);
+    return touch;
 }
 /** Show "(2) " in front of the page title while chats are waiting. */
 function useTitleCount(count) {
@@ -145,7 +162,7 @@ function clock(at) {
 const DARK = `--oc-bg:#0f172a;--oc-panel:#111c33;--oc-text:#e2e8f0;--oc-muted:#94a3b8;--oc-border:#26344f;--oc-hover:#1b2945;--oc-bubble:#1e2b47;--oc-warn-bg:#42300c;--oc-warn-text:#fcd77f;color-scheme:dark;`;
 const STYLES = `
 .oc-inbox{--oc-accent:#2563eb;--oc-accent-text:#fff;--oc-bg:#fff;--oc-panel:#f8fafc;--oc-text:#0f172a;--oc-muted:#64748b;--oc-border:#e2e8f0;--oc-hover:#eef2f7;--oc-bubble:#fff;--oc-warn-bg:#fef3c7;--oc-warn-text:#7c4a03;--oc-danger:#dc2626;--oc-danger-text:#fff;color-scheme:light;
-  container-type:inline-size;height:100%;min-height:360px;background:var(--oc-bg);color:var(--oc-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:left;}
+  container-type:inline-size;width:100%;min-width:0;height:100%;min-height:360px;background:var(--oc-bg);color:var(--oc-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:left;}
 .oc-inbox[data-theme="dark"]{${DARK}}
 @media (prefers-color-scheme:dark){.oc-inbox[data-theme="auto"]{${DARK}}}
 .oc-inbox *{box-sizing:border-box;}

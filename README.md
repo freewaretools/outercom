@@ -165,8 +165,9 @@ export default function InboxPage() {
 ```
 
 It fills its parent, so give the parent a height. It shows chats that need a
-reply, are open, are with the AI, or are closed; replies (Enter sends,
-Shift+Enter adds a line); and closes chats, with a transcript only if ticked.
+reply, are open, are with the AI, or are closed; replies (Enter sends and
+Shift+Enter adds a line; on touch screens Enter adds a line and the button
+sends); and closes chats, with a transcript only if ticked.
 Closed chats are read only.
 
 | Prop | Default | |
@@ -185,7 +186,7 @@ A sound plays when a chat starts waiting for a person, or a waiting one gets a
 new message, once the page has been clicked or typed in. Browser notifications are offered while the tab is open.
 Unread marks are kept per browser, not shared between staff. The waiting count
 covers the open chats that have been loaded (the newest 50 per source, plus any
-fetched with "Load more").
+fetched with "Load more"). Every loaded page is read again on each refresh.
 
 For your own markup, `useInbox()` from the same entry gives the data and actions.
 

@@ -1,10 +1,12 @@
 "use client";
 /** Everything the inbox screen does, without the markup. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { applyFirstPage, applyNextPage, chatKey, EMPTY_LIST, initialReadState, isUnread, listItems, markRead, matchesFilter, newlyWaiting, patchList, } from "./inbox-state";
-import { playBoop } from "./sound";
+import { chatKey, EMPTY_LIST, initialReadState, isUnread, listItems, markRead, matchesFilter, mergePages, newlyWaiting, patchList, } from "./inbox-state.js";
+import { playBoop } from "./sound.js";
 const OPEN = ["ai", "live"];
 const CLOSED = ["closed"];
+/** Longer than the inbox backend waits for a source (10 s). */
+const REQUEST_TIMEOUT_MS = 20_000;
 class InboxRequestError extends Error {
     constructor(message, status) {
         super(message);
@@ -34,9 +36,17 @@ export function useInbox(options = {}) {
     const mutedRef = useRef(muted);
     const audioRef = useRef(null);
     const alertedRef = useRef(new Map());
-    const firstLoadRef = useRef(true);
+    /** Sources that have answered once: their chats can be news from then on. */
+    const knownSourcesRef = useRef(new Set());
     /** Bumped by every change we make, so an older refresh can't undo it. */
     const versionRef = useRef(0);
+    /** The same per chat, for reads of one conversation. */
+    const chatVersionsRef = useRef(new Map());
+    /** How many pages of each list to keep loaded. */
+    const pagesRef = useRef({ open: 1, closed: 1 });
+    /** The latest load of each list, so an earlier one finishing late is ignored. */
+    const loadsRef = useRef({ open: 0, closed: 0 });
+    const serverTimeRef = useRef(0);
     mutedRef.current = muted;
     const request = useCallback(async (body) => {
         const res = await fetch(apiBase, {
@@ -44,12 +54,20 @@ export function useInbox(options = {}) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
             cache: "no-store",
+            // Without this, one request that never answers would stop the refreshes.
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
         const date = Date.parse(res.headers.get("date") ?? "");
+        if (date)
+            serverTimeRef.current = date;
         // The header has whole seconds, so ignore differences smaller than that.
         if (date)
             setClockOffset(Math.abs(date - Date.now()) > 2_000 ? date - Date.now() : 0);
-        const data = (await res.json().catch(() => null));
+        const data = (await res.json().catch((err) => {
+            if (err.name === "TimeoutError")
+                throw err;
+            return null;
+        }));
         if (res.ok && data)
             return data;
         throw new InboxRequestError(res.status === 401
@@ -104,6 +122,9 @@ export function useInbox(options = {}) {
         return () => document.removeEventListener("visibilitychange", update);
     }, []);
     const select = useCallback((key) => {
+        // Choosing the open chat again must not blank it: nothing would reload it.
+        if (key === selectedRef.current)
+            return;
         selectedRef.current = key;
         setSelectedKey(key);
         setConversation(null);
@@ -138,36 +159,51 @@ export function useInbox(options = {}) {
         }
     }, [select]);
     // --- loading ---------------------------------------------------------------
-    const loadOpen = useCallback(async () => {
+    const loadList = useCallback(async (kind) => {
         const version = versionRef.current;
-        const page = await request({ action: "list", status: OPEN });
-        if (version !== versionRef.current)
+        const load = ++loadsRef.current[kind];
+        const status = kind === "open" ? OPEN : CLOSED;
+        const pages = [];
+        let cursor;
+        do {
+            const page = await request({
+                action: "list",
+                status,
+                ...(cursor ? { cursor } : {}),
+            });
+            pages.push(page);
+            cursor = page.nextCursor;
+        } while (cursor && pages.length < pagesRef.current[kind]);
+        if (version !== versionRef.current || load !== loadsRef.current[kind])
             return;
-        setSources(page.sources);
-        setOpenList((list) => applyFirstPage(list, page));
-        const first = firstLoadRef.current;
-        // Wait for a full answer before deciding what counts as already known.
-        if (page.sources.some((s) => s.ok))
-            firstLoadRef.current = false;
-        alertFor(newlyWaiting(alertedRef.current, page.items, first));
-        if (page.sources.some((s) => s.ok)) {
-            setRead((state) => state ?? initialReadState(page.items));
+        const setList = kind === "open" ? setOpenList : setClosedList;
+        setList((list) => mergePages(list, pages).list);
+        const answered = mergePages(EMPTY_LIST, pages).sources;
+        setSources(answered);
+        if (kind !== "open")
+            return;
+        // Only the first page holds news: later ones are older chats. A source
+        // answering for the first time is recorded without an alert.
+        const [first, ...older] = pages;
+        const known = knownSourcesRef.current;
+        const waiting = newlyWaiting(alertedRef.current, first.items);
+        newlyWaiting(alertedRef.current, older.flatMap((p) => p.items));
+        alertFor(waiting.filter((c) => known.has(c.source)));
+        for (const s of first.sources)
+            if (s.ok)
+                known.add(s.id);
+        if (first.sources.some((s) => s.ok)) {
+            setRead((state) => state ?? initialReadState(first.items, serverTimeRef.current));
         }
     }, [request, alertFor]);
-    const loadClosed = useCallback(async () => {
-        const version = versionRef.current;
-        const page = await request({ action: "list", status: CLOSED });
-        if (version !== versionRef.current)
-            return;
-        setSources(page.sources);
-        setClosedList((list) => applyFirstPage(list, page));
-    }, [request]);
     const loadConversation = useCallback(async (key) => {
-        const version = versionRef.current;
+        const version = chatVersionsRef.current.get(key);
         const { source, id } = splitKey(key);
         try {
             const data = await request({ action: "read", source, sessionId: id });
-            if (selectedRef.current !== key || version !== versionRef.current)
+            if (selectedRef.current !== key)
+                return;
+            if (version !== chatVersionsRef.current.get(key))
                 return;
             setConversation({ ...data, chat: { ...data.chat, source } });
             setConversationError(null);
@@ -183,11 +219,14 @@ export function useInbox(options = {}) {
     }, [request]);
     const refresh = useCallback(async () => {
         const key = selectedRef.current;
-        const lists = Promise.all([loadOpen(), filter === "closed" ? loadClosed() : undefined])
+        const lists = Promise.all([
+            loadList("open"),
+            filter === "closed" ? loadList("closed") : undefined,
+        ])
             .then(() => setError(null))
             .catch((err) => setError(messageOf(err)));
         await Promise.all([lists, key ? loadConversation(key) : undefined]);
-    }, [filter, loadOpen, loadClosed, loadConversation]);
+    }, [filter, loadList, loadConversation]);
     // One refresh at a time: the next is timed from when the last one finished.
     useEffect(() => {
         let stopped = false;
@@ -221,19 +260,20 @@ export function useInbox(options = {}) {
         setRead((state) => (state ? markRead(state, selectedKey, latest) : state));
     }, [selectedKey, visible, conversation, read === null]);
     // --- actions ---------------------------------------------------------------
+    /** Record that we changed a chat, so reads already in flight are dropped. */
+    const changed = useCallback((key) => {
+        versionRef.current++;
+        const versions = chatVersionsRef.current;
+        versions.set(key, (versions.get(key) ?? 0) + 1);
+    }, []);
     const loadMore = useCallback(async () => {
-        const cursor = list.cursor;
-        if (!cursor || loadingMore)
+        if (!list.cursor || loadingMore)
             return;
-        const status = filter === "closed" ? CLOSED : OPEN;
-        const setList = filter === "closed" ? setClosedList : setOpenList;
+        const kind = filter === "closed" ? "closed" : "open";
+        pagesRef.current[kind]++;
         setLoadingMore(true);
         try {
-            const page = await request({ action: "list", status, cursor });
-            setSources((previous) => mergeSources(previous, page.sources));
-            setList((current) => applyNextPage(current, page, cursor));
-            // Older chats are not news.
-            newlyWaiting(alertedRef.current, page.items, true);
+            await loadList(kind);
         }
         catch (err) {
             setError(messageOf(err));
@@ -241,10 +281,10 @@ export function useInbox(options = {}) {
         finally {
             setLoadingMore(false);
         }
-    }, [list.cursor, loadingMore, filter, request]);
+    }, [list.cursor, loadingMore, filter, loadList]);
     /**
      * Send a reply to a chat. Resolves with a warning to show (or null) once the
-     * reply is saved, and rejects with a message when it wasn't sent.
+     * reply is saved, and rejects with a message saying what happened otherwise.
      */
     const reply = useCallback(async (key, text) => {
         const { source, id } = splitKey(key);
@@ -256,7 +296,7 @@ export function useInbox(options = {}) {
                 sessionId: id,
                 text,
             });
-            versionRef.current++;
+            changed(key);
             setConversation((c) => c && chatKey(c.chat) === key && !c.messages.some((m) => m.id === result.message.id)
                 ? {
                     ...c,
@@ -276,30 +316,35 @@ export function useInbox(options = {}) {
                 : null;
         }
         catch (err) {
-            // 409: closed since we looked. Show that.
-            if (err instanceof InboxRequestError && err.status === 409)
+            const refused = err instanceof InboxRequestError && err.status < 500;
+            // 409: closed since we looked. No clear refusal: it may have been saved.
+            // Either way, show what the chat holds now.
+            if (!refused || err.status === 409)
                 void loadConversation(key);
-            throw new Error(messageOf(err));
+            throw new Error(refused
+                ? `Not sent. ${messageOf(err)}`
+                : `Couldn't confirm that was sent. Check the chat before sending again. ${messageOf(err)}`);
         }
         finally {
             setSending((s) => ({ ...s, [key]: false }));
         }
-    }, [request, loadConversation]);
+    }, [request, loadConversation, changed]);
     const closeChat = useCallback(async (key, sendTranscript) => {
         const { source, id } = splitKey(key);
         try {
             await request({ action: "close", source, sessionId: id, sendTranscript });
         }
         catch (err) {
+            void loadConversation(key);
             throw new Error(messageOf(err));
         }
-        versionRef.current++;
+        changed(key);
         setOpenList((l) => patchList(l, key, () => null));
         if (selectedRef.current === key)
             void loadConversation(key);
         if (filter === "closed")
-            void loadClosed();
-    }, [request, filter, loadConversation, loadClosed]);
+            void loadList("closed").catch(() => { });
+    }, [request, filter, loadConversation, loadList, changed]);
     return {
         chats,
         loaded: list.loaded,
@@ -343,9 +388,11 @@ function mergeSources(a, b) {
     return [...byId.values()];
 }
 function messageOf(err) {
-    // fetch rejects with a TypeError when the network is the problem.
     if (err instanceof InboxRequestError)
         return err.message;
+    if (err?.name === "TimeoutError")
+        return "The server didn't answer in time.";
+    // fetch rejects with a TypeError when the network is the problem.
     return "Couldn't reach the server.";
 }
 function readStorage(key) {

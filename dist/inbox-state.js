@@ -1,79 +1,51 @@
-export const EMPTY_LIST = { head: [], tail: [], paged: false, loaded: false };
+export const EMPTY_LIST = { items: [], loaded: false };
 export function chatKey(chat) {
     return `${chat.source}:${chat.id}`;
 }
 export function activityOf(chat) {
     return chat.lastMessage?.createdAt ?? chat.createdAt;
 }
-/** Every chat in the list once, newest activity first. */
+/** Every chat in the list, newest activity first. */
 export function listItems(list) {
-    const byKey = new Map();
-    for (const chat of [...list.tail, ...list.head])
-        byKey.set(chatKey(chat), chat);
-    return [...byKey.values()].sort((a, b) => activityOf(b) - activityOf(a));
+    return [...list.items].sort((a, b) => activityOf(b) - activityOf(a));
 }
 /**
- * Apply a refresh of the first page. A chat that has gone from it is kept if it
- * was only pushed off the end, and dropped if it no longer matches (e.g. it was
- * closed). A source that failed keeps what it had.
+ * Replace the list with a fresh read of every page loaded so far, so a chat that
+ * no longer matches (e.g. closed elsewhere) goes, however old it is. A source
+ * that failed keeps what it had.
  */
-export function applyFirstPage(list, page) {
-    const fresh = new Set(page.items.map(chatKey));
-    const failed = new Set(page.sources.filter((s) => !s.ok).map((s) => s.id));
-    const more = sourcesWithMore(page.nextCursor);
-    const oldest = new Map();
-    for (const chat of page.items) {
-        const at = activityOf(chat);
-        oldest.set(chat.source, Math.min(at, oldest.get(chat.source) ?? at));
+export function mergePages(list, pages) {
+    const sources = new Map();
+    const items = new Map();
+    for (const page of pages) {
+        // Later pages only name the sources that had more; a failure there counts.
+        for (const s of page.sources)
+            if (!s.ok || !sources.has(s.id))
+                sources.set(s.id, s);
+        for (const chat of page.items) {
+            if (!items.has(chatKey(chat)))
+                items.set(chatKey(chat), chat);
+        }
     }
-    const keep = (chat) => failed.has(chat.source) ||
-        (more.has(chat.source) && activityOf(chat) <= (oldest.get(chat.source) ?? Infinity));
-    const gone = list.head.filter((c) => !fresh.has(chatKey(c)) && keep(c));
-    const tail = [...list.tail, ...gone].filter((c) => !fresh.has(chatKey(c)));
+    for (const chat of list.items) {
+        if (sources.get(chat.source)?.ok === false && !items.has(chatKey(chat))) {
+            items.set(chatKey(chat), chat);
+        }
+    }
     return {
-        head: page.items,
-        tail: [...new Map(tail.map((c) => [chatKey(c), c])).values()],
-        cursor: list.paged ? list.cursor : page.nextCursor,
-        paged: list.paged,
-        loaded: true,
+        list: { items: [...items.values()], cursor: pages[pages.length - 1]?.nextCursor, loaded: true },
+        sources: [...sources.values()],
     };
 }
-/**
- * Add a "load more" page. If a source failed and the response offers no further
- * cursor, the old one is kept so the same page can be asked for again.
- */
-export function applyNextPage(list, page, asked) {
-    const failed = page.sources.some((s) => !s.ok);
-    const added = new Map(list.tail.map((c) => [chatKey(c), c]));
-    for (const chat of page.items)
-        added.set(chatKey(chat), chat);
-    return {
-        ...list,
-        tail: [...added.values()],
-        cursor: page.nextCursor ?? (failed ? asked : undefined),
-        paged: true,
-    };
-}
-/** Replace one chat wherever it is, or remove it (`null`). */
+/** Replace one chat, or remove it (`null`). */
 export function patchList(list, key, change) {
-    const apply = (chats) => chats.flatMap((c) => {
+    const items = list.items.flatMap((c) => {
         if (chatKey(c) !== key)
             return [c];
         const next = change(c);
         return next ? [next] : [];
     });
-    return { ...list, head: apply(list.head), tail: apply(list.tail) };
-}
-/** The cursor names the sources that have more to give (see the inbox backend). */
-function sourcesWithMore(cursor) {
-    if (!cursor)
-        return new Set();
-    try {
-        return new Set(Object.keys(JSON.parse(cursor)));
-    }
-    catch {
-        return new Set();
-    }
+    return { ...list, items };
 }
 export function matchesFilter(chat, filter) {
     if (filter === "closed")
@@ -85,9 +57,13 @@ export function matchesFilter(chat, filter) {
     return chat.status !== "closed";
 }
 const MAX_SEEN = 500;
-/** The starting point for a browser that has never opened the inbox. */
-export function initialReadState(chats) {
-    return { since: Math.max(0, ...chats.map((c) => c.lastVisitorAt ?? 0)), seen: {} };
+/**
+ * The starting point for a browser that has never opened the inbox: everything
+ * up to now is read, including chats that aren't in the list (closed ones).
+ */
+export function initialReadState(chats, serverNow = 0) {
+    const latest = chats.map((c) => c.lastVisitorAt ?? 0);
+    return { since: Math.max(serverNow, ...latest), seen: {} };
 }
 export function isUnread(state, chat) {
     if (!state || chat.lastVisitorAt === undefined)
@@ -111,9 +87,9 @@ export function markRead(state, key, at) {
 // --- alerts ------------------------------------------------------------------
 /**
  * Chats that newly need a person: handed over, or written to again while
- * waiting. `alerted` is updated in place. The first call only records.
+ * waiting. `alerted` is updated in place, so each is returned once.
  */
-export function newlyWaiting(alerted, chats, first) {
+export function newlyWaiting(alerted, chats) {
     const found = [];
     for (const chat of chats) {
         if (!chat.needsReply)
@@ -123,8 +99,7 @@ export function newlyWaiting(alerted, chats, first) {
         if (at <= (alerted.get(key) ?? -1))
             continue;
         alerted.set(key, at);
-        if (!first)
-            found.push(chat);
+        found.push(chat);
     }
     return found;
 }

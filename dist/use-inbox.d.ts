@@ -1,5 +1,5 @@
 import type { InboxChatDetail } from "./agent";
-import { type InboxFilter, type InboxItem } from "./inbox-state";
+import { type InboxFilter, type InboxItem } from "./inbox-state.js";
 import type { InboxSourceState } from "./inbox-handler";
 import type { ChatMessage } from "./types";
 export interface UseInboxOptions {

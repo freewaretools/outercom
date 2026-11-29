@@ -1,4 +1,4 @@
-import { playBoop } from "./sound";
+import { playBoop } from "./sound.js";
 export { playBoop };
 export interface ChatWidgetProps {
     /** Base path for the chat API routes. Default "/api/chat". */

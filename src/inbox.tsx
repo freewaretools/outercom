@@ -6,18 +6,18 @@
  * themed with `--oc-*` variables.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { activityOf, chatKey, isOnline, type InboxFilter, type InboxItem } from "./inbox-state"
+import { activityOf, chatKey, isOnline, type InboxFilter, type InboxItem } from "./inbox-state.js"
 import {
   useInbox,
   type InboxController,
   type InboxConversation,
   type UseInboxOptions,
-} from "./use-inbox"
+} from "./use-inbox.js"
 import type { ChatMessage } from "./types"
 
 export { useInbox }
 export type { InboxController, InboxConversation, UseInboxOptions, InboxItem, InboxFilter }
-export type { NotificationState } from "./use-inbox"
+export type { NotificationState } from "./use-inbox.js"
 
 export interface InboxProps extends UseInboxOptions {
   /** "auto" follows the operating system. Default "auto". */
@@ -248,6 +248,7 @@ function Thread({
   const [closing, setClosing] = useState<"no" | "asking" | "working">("no")
   const [transcript, setTranscript] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const touch = useTouchScreen()
   /** Follow new messages unless the reader has scrolled up. */
   const followRef = useRef(true)
   const conversation = inbox.conversation
@@ -295,7 +296,7 @@ function Thread({
       if (warning) setNotice(chatId, { text: warning, failed: false })
     } catch (err) {
       // The draft is kept, to try again.
-      setNotice(chatId, { text: `Not sent. ${(err as Error).message}`, failed: true })
+      setNotice(chatId, { text: (err as Error).message, failed: true })
     }
   }
 
@@ -307,7 +308,7 @@ function Thread({
       setClosing("no")
     } catch (err) {
       setClosing("asking")
-      setNotice(chatId, { text: `Not closed. ${(err as Error).message}`, failed: true })
+      setNotice(chatId, { text: `Couldn't close it. ${(err as Error).message}`, failed: true })
     }
   }
 
@@ -347,7 +348,13 @@ function Thread({
             Email the visitor a transcript
           </label>
           <span className="oc-confirm-actions">
-            <button type="button" className="oc-link" onClick={() => setClosing("no")}>
+            <button
+              type="button"
+              className="oc-link"
+              // Too late to cancel once the request has gone.
+              disabled={closing === "working"}
+              onClick={() => setClosing("no")}
+            >
               Cancel
             </button>
             <button
@@ -413,14 +420,19 @@ function Thread({
                 <textarea
                   className="oc-input"
                   aria-label="Reply"
-                  placeholder="Write a reply. Enter sends, Shift+Enter for a new line."
+                  placeholder={
+                    touch ? "Write a reply" : "Write a reply. Enter sends, Shift+Enter for a new line."
+                  }
                   rows={2}
                   value={draft}
                   readOnly={sending}
                   onChange={(e) => setDraft(chatId, e.target.value)}
                   onKeyDown={(e) => {
-                    // Not while an input method is still composing a character.
-                    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return
+                    // On-screen keyboards have no Shift+Enter, so there Enter
+                    // adds a line. Nor while a character is being composed.
+                    if (touch || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) {
+                      return
+                    }
                     e.preventDefault()
                     void send()
                   }}
@@ -465,6 +477,19 @@ function Message({
   )
 }
 
+/** Whether the main pointer is a finger. */
+function useTouchScreen(): boolean {
+  const [touch, setTouch] = useState(false)
+  useEffect(() => {
+    const query = window.matchMedia("(pointer: coarse)")
+    const update = () => setTouch(query.matches)
+    update()
+    query.addEventListener("change", update)
+    return () => query.removeEventListener("change", update)
+  }, [])
+  return touch
+}
+
 /** Show "(2) " in front of the page title while chats are waiting. */
 function useTitleCount(count: number): void {
   useEffect(() => {
@@ -504,7 +529,7 @@ const DARK = `--oc-bg:#0f172a;--oc-panel:#111c33;--oc-text:#e2e8f0;--oc-muted:#9
 
 const STYLES = `
 .oc-inbox{--oc-accent:#2563eb;--oc-accent-text:#fff;--oc-bg:#fff;--oc-panel:#f8fafc;--oc-text:#0f172a;--oc-muted:#64748b;--oc-border:#e2e8f0;--oc-hover:#eef2f7;--oc-bubble:#fff;--oc-warn-bg:#fef3c7;--oc-warn-text:#7c4a03;--oc-danger:#dc2626;--oc-danger-text:#fff;color-scheme:light;
-  container-type:inline-size;height:100%;min-height:360px;background:var(--oc-bg);color:var(--oc-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:left;}
+  container-type:inline-size;width:100%;min-width:0;height:100%;min-height:360px;background:var(--oc-bg);color:var(--oc-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:left;}
 .oc-inbox[data-theme="dark"]{${DARK}}
 @media (prefers-color-scheme:dark){.oc-inbox[data-theme="auto"]{${DARK}}}
 .oc-inbox *{box-sizing:border-box;}

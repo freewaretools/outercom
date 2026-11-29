@@ -8,7 +8,7 @@ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-run
  * app and point `apiBase` at the routes created with `chatkit/next`.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { playBoop } from "./sound";
+import { playBoop } from "./sound.js";
 export { playBoop };
 /**
  * Whether the visitor muted notifications in the chat panel. Pass the same

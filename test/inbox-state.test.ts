@@ -1,14 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
-  applyFirstPage,
-  applyNextPage,
   EMPTY_LIST,
   initialReadState,
   isOnline,
   isUnread,
   listItems,
   markRead,
+  mergePages,
   newlyWaiting,
   patchList,
   type InboxItem,
@@ -41,48 +40,38 @@ const page = (
 
 const ids = (chats: InboxItem[]) => chats.map((c) => c.id)
 
-test("a refresh drops a chat that no longer matches", () => {
-  const first = applyFirstPage(EMPTY_LIST, page([chat("a", 2), chat("b", 1)]))
-  const next = applyFirstPage(first, page([chat("a", 2)]))
-  assert.deepEqual(ids(listItems(next)), ["a"])
+const load = (...pages: InboxListResponse[]) => mergePages(EMPTY_LIST, pages).list
+
+test("a refresh drops a chat that no longer matches, even one from an older page", () => {
+  const first = load(page([chat("c", 3)], ["site"]), page([chat("b", 2), chat("a", 1)]))
+  const next = mergePages(first, [page([chat("c", 3)], ["site"]), page([chat("b", 2)])])
+  assert.deepEqual(ids(listItems(next.list)), ["c", "b"])
 })
 
-test("a refresh keeps a chat pushed off the end of the first page", () => {
-  const first = applyFirstPage(EMPTY_LIST, page([chat("b", 2), chat("a", 1)], ["site"]))
-  const next = applyFirstPage(first, page([chat("c", 3), chat("b", 2)], ["site"]))
-  assert.deepEqual(ids(listItems(next)), ["c", "b", "a"])
+test("pages are combined newest first, each chat once, with the last cursor", () => {
+  const list = load(
+    page([chat("b", 2)], ["site"]),
+    page([chat("b", 2), chat("a", 1)], ["site"])
+  )
+  assert.deepEqual(ids(listItems(list)), ["b", "a"])
+  assert.ok(list.cursor)
 })
 
-test("a chat gone from within the first page is dropped even if there are more", () => {
-  const first = applyFirstPage(EMPTY_LIST, page([chat("c", 3), chat("b", 2), chat("a", 1)], ["site"]))
-  const next = applyFirstPage(first, page([chat("c", 3), chat("a", 1)], ["site"]))
-  assert.deepEqual(ids(listItems(next)), ["c", "a"])
+test("a source that fails keeps its chats", () => {
+  const first = load(page([chat("a", 2), chat("s", 1, { source: "shop" })]))
+  const next = mergePages(first, [page([chat("a", 2)], [], ["shop"])])
+  assert.deepEqual(ids(listItems(next.list)), ["a", "s"])
 })
 
-test("a source that fails a refresh keeps its chats", () => {
-  const both = page([chat("a", 2), chat("s", 1, { source: "shop" })])
-  const first = applyFirstPage(EMPTY_LIST, both)
-  const next = applyFirstPage(first, page([chat("a", 2)], [], ["shop"]))
-  assert.deepEqual(ids(listItems(next)), ["a", "s"])
-})
-
-test("later pages survive a refresh, and it doesn't rewind the cursor", () => {
-  const first = applyFirstPage(EMPTY_LIST, page([chat("c", 3)], ["site"]))
-  const paged = applyNextPage(first, page([chat("b", 2)]), first.cursor!)
-  assert.equal(paged.cursor, undefined)
-  const next = applyFirstPage(paged, page([chat("c", 3)], ["site"]))
-  assert.deepEqual(ids(listItems(next)), ["c", "b"])
-  assert.equal(next.cursor, undefined)
-})
-
-test("a failed load more can be asked for again", () => {
-  const first = applyFirstPage(EMPTY_LIST, page([chat("c", 3)], ["site"]))
-  const failed = applyNextPage(first, page([], [], ["site"]), first.cursor!)
-  assert.equal(failed.cursor, first.cursor)
+test("a source failing only on a later page is reported and keeps its chats", () => {
+  const first = load(page([chat("c", 3)], ["site"]), page([chat("a", 1)]))
+  const next = mergePages(first, [page([chat("c", 3)], ["site"]), page([], [], ["site"])])
+  assert.deepEqual(ids(listItems(next.list)), ["c", "a"])
+  assert.equal(next.sources.find((s) => s.id === "site")?.ok, false)
 })
 
 test("patching can change or remove a chat", () => {
-  const list = applyFirstPage(EMPTY_LIST, page([chat("a", 2), chat("b", 1)]))
+  const list = load(page([chat("a", 2), chat("b", 1)]))
   const gone = patchList(list, "site:a", () => null)
   assert.deepEqual(ids(listItems(gone)), ["b"])
 })
@@ -105,15 +94,21 @@ test("read state stays bounded without old chats turning unread again", () => {
   assert.equal(isUnread(state, chat("1", 1)), false)
 })
 
-test("alerts fire for new waiting chats and new messages, not on first load", () => {
+test("each wait is reported once: new chats, new messages and handovers", () => {
   const alerted = new Map<string, number>()
-  assert.deepEqual(newlyWaiting(alerted, [chat("a", 1)], true), [])
-  assert.deepEqual(newlyWaiting(alerted, [chat("a", 1)], false), [])
-  assert.deepEqual(ids(newlyWaiting(alerted, [chat("a", 2)], false)), ["a"])
+  assert.deepEqual(ids(newlyWaiting(alerted, [chat("a", 1)])), ["a"])
+  assert.deepEqual(newlyWaiting(alerted, [chat("a", 1)]), [])
+  assert.deepEqual(ids(newlyWaiting(alerted, [chat("a", 2)])), ["a"])
   const ai = chat("b", 3, { status: "ai", needsReply: false })
-  assert.deepEqual(newlyWaiting(alerted, [ai], false), [])
+  assert.deepEqual(newlyWaiting(alerted, [ai]), [])
   // Handed over without a new message.
-  assert.deepEqual(ids(newlyWaiting(alerted, [chat("b", 3)], false)), ["b"])
+  assert.deepEqual(ids(newlyWaiting(alerted, [chat("b", 3)])), ["b"])
+})
+
+test("on a first visit, older chats outside the list are read too", () => {
+  const state = initialReadState([], 500)
+  assert.equal(isUnread(state, chat("closed", 400, { status: "closed" })), false)
+  assert.equal(isUnread(state, chat("later", 600)), true)
 })
 
 test("online means seen in the last minute", () => {
