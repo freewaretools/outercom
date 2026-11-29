@@ -10,6 +10,7 @@ import {
   mergePages,
   newlyWaiting,
   patchList,
+  wasRefused,
   type InboxItem,
   type InboxListResponse,
 } from "../src/inbox-state"
@@ -109,6 +110,12 @@ test("on a first visit, older chats outside the list are read too", () => {
   const state = initialReadState([], 500)
   assert.equal(isUnread(state, chat("closed", 400, { status: "closed" })), false)
   assert.equal(isUnread(state, chat("later", 600)), true)
+})
+
+test("only a 4xx answer means a request was definitely refused", () => {
+  for (const status of [400, 401, 409, 499]) assert.equal(wasRefused(status), true)
+  // 200: it succeeded but the answer couldn't be read.
+  for (const status of [undefined, 200, 500, 502]) assert.equal(wasRefused(status), false)
 })
 
 test("online means seen in the last minute", () => {

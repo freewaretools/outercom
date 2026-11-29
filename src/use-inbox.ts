@@ -14,6 +14,7 @@ import {
   mergePages,
   newlyWaiting,
   patchList,
+  wasRefused,
   type InboxFilter,
   type InboxItem,
   type InboxList,
@@ -392,10 +393,11 @@ export function useInbox(options: UseInboxOptions = {}) {
           ? "Sent. The copy to your team's chat app wasn't confirmed."
           : null
       } catch (err) {
-        const refused = err instanceof InboxRequestError && err.status < 500
+        const status = err instanceof InboxRequestError ? err.status : undefined
+        const refused = wasRefused(status)
         // 409: closed since we looked. No clear refusal: it may have been saved.
         // Either way, show what the chat holds now.
-        if (!refused || (err as InboxRequestError).status === 409) void loadConversation(key)
+        if (!refused || status === 409) void loadConversation(key)
         throw new Error(
           refused
             ? `Not sent. ${messageOf(err)}`
@@ -463,12 +465,6 @@ export type InboxController = ReturnType<typeof useInbox>
 function splitKey(key: string): { source: string; id: string } {
   const at = key.lastIndexOf(":")
   return { source: key.slice(0, at), id: key.slice(at + 1) }
-}
-
-function mergeSources(a: InboxSourceState[], b: InboxSourceState[]): InboxSourceState[] {
-  const byId = new Map(a.map((s) => [s.id, s]))
-  for (const s of b) byId.set(s.id, s)
-  return [...byId.values()]
 }
 
 function messageOf(err: unknown): string {

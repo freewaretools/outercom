@@ -147,6 +147,14 @@ export function newlyWaiting(alerted: Map<string, number>, chats: InboxItem[]): 
   return found
 }
 
+/**
+ * Did the server clearly turn a request down? Anything else that failed (no
+ * answer, a server error, a success we couldn't read) may still have been done.
+ */
+export function wasRefused(status: number | undefined): boolean {
+  return status !== undefined && status >= 400 && status < 500
+}
+
 /** A visitor seen within this long counts as still there. */
 export const ONLINE_WITHIN_MS = 60_000
 

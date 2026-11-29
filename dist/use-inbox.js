@@ -1,7 +1,7 @@
 "use client";
 /** Everything the inbox screen does, without the markup. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { chatKey, EMPTY_LIST, initialReadState, isUnread, listItems, markRead, matchesFilter, mergePages, newlyWaiting, patchList, } from "./inbox-state.js";
+import { chatKey, EMPTY_LIST, initialReadState, isUnread, listItems, markRead, matchesFilter, mergePages, newlyWaiting, patchList, wasRefused, } from "./inbox-state.js";
 import { playBoop } from "./sound.js";
 const OPEN = ["ai", "live"];
 const CLOSED = ["closed"];
@@ -316,10 +316,11 @@ export function useInbox(options = {}) {
                 : null;
         }
         catch (err) {
-            const refused = err instanceof InboxRequestError && err.status < 500;
+            const status = err instanceof InboxRequestError ? err.status : undefined;
+            const refused = wasRefused(status);
             // 409: closed since we looked. No clear refusal: it may have been saved.
             // Either way, show what the chat holds now.
-            if (!refused || err.status === 409)
+            if (!refused || status === 409)
                 void loadConversation(key);
             throw new Error(refused
                 ? `Not sent. ${messageOf(err)}`
@@ -380,12 +381,6 @@ export function useInbox(options = {}) {
 function splitKey(key) {
     const at = key.lastIndexOf(":");
     return { source: key.slice(0, at), id: key.slice(at + 1) };
-}
-function mergeSources(a, b) {
-    const byId = new Map(a.map((s) => [s.id, s]));
-    for (const s of b)
-        byId.set(s.id, s);
-    return [...byId.values()];
 }
 function messageOf(err) {
     if (err instanceof InboxRequestError)

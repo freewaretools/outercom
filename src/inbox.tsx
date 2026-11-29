@@ -529,7 +529,7 @@ const DARK = `--oc-bg:#0f172a;--oc-panel:#111c33;--oc-text:#e2e8f0;--oc-muted:#9
 
 const STYLES = `
 .oc-inbox{--oc-accent:#2563eb;--oc-accent-text:#fff;--oc-bg:#fff;--oc-panel:#f8fafc;--oc-text:#0f172a;--oc-muted:#64748b;--oc-border:#e2e8f0;--oc-hover:#eef2f7;--oc-bubble:#fff;--oc-warn-bg:#fef3c7;--oc-warn-text:#7c4a03;--oc-danger:#dc2626;--oc-danger-text:#fff;color-scheme:light;
-  container-type:inline-size;width:100%;min-width:0;height:100%;min-height:360px;background:var(--oc-bg);color:var(--oc-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:left;}
+  container-type:inline-size;flex:1 1 0%;width:100%;min-width:0;height:100%;min-height:360px;background:var(--oc-bg);color:var(--oc-text);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:left;}
 .oc-inbox[data-theme="dark"]{${DARK}}
 @media (prefers-color-scheme:dark){.oc-inbox[data-theme="auto"]{${DARK}}}
 .oc-inbox *{box-sizing:border-box;}

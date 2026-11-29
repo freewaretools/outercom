@@ -61,6 +61,11 @@ export declare function markRead(state: ReadState, key: string, at: number): Rea
  * waiting. `alerted` is updated in place, so each is returned once.
  */
 export declare function newlyWaiting(alerted: Map<string, number>, chats: InboxItem[]): InboxItem[];
+/**
+ * Did the server clearly turn a request down? Anything else that failed (no
+ * answer, a server error, a success we couldn't read) may still have been done.
+ */
+export declare function wasRefused(status: number | undefined): boolean;
 /** A visitor seen within this long counts as still there. */
 export declare const ONLINE_WITHIN_MS = 60000;
 export declare function isOnline(lastSeenAt: number | undefined, now: number): boolean;
