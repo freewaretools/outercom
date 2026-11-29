@@ -7,6 +7,7 @@ import {
   isUnread,
   listItems,
   markRead,
+  matchesSearch,
   mergePages,
   newlyWaiting,
   patchList,
@@ -122,4 +123,18 @@ test("online means seen in the last minute", () => {
   assert.equal(isOnline(undefined, 100_000), false)
   assert.equal(isOnline(50_000, 100_000), true)
   assert.equal(isOnline(40_000, 100_000), false)
+})
+
+test("search matches name, email, topic and last message", () => {
+  const c = chat("dave", 1, {
+    visitor: { name: "David Smith", email: "dave@lowvoltage.nz", topic: "GPS quote" },
+    lastMessage: { id: "m", sessionId: "dave", role: "visitor", text: "how does it work", createdAt: 1 },
+  })
+  assert.equal(matchesSearch(c, ""), true)
+  assert.equal(matchesSearch(c, "  "), true)
+  assert.equal(matchesSearch(c, "david"), true)
+  assert.equal(matchesSearch(c, "LOWVOLTAGE"), true)
+  assert.equal(matchesSearch(c, "quote"), true)
+  assert.equal(matchesSearch(c, "HOW DOES"), true)
+  assert.equal(matchesSearch(c, "nobody"), false)
 })

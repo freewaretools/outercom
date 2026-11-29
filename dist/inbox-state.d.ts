@@ -41,6 +41,12 @@ export declare function mergePages(list: InboxList, pages: InboxListResponse[]):
 /** Replace one chat, or remove it (`null`). */
 export declare function patchList(list: InboxList, key: string, change: (chat: InboxItem) => InboxItem | null): InboxList;
 export declare function matchesFilter(chat: InboxChat, filter: InboxFilter): boolean;
+/**
+ * Local list search: name, email, topic and the last-message preview. Empty
+ * query matches everything. Matching is case-insensitive and ignores stray
+ * surrounding spaces.
+ */
+export declare function matchesSearch(chat: InboxChat, query: string): boolean;
 /** What this browser has read. All times are the server's, never the browser's. */
 export interface ReadState {
     /** Chats with no entry are unread only if the visitor wrote after this. */

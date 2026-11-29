@@ -5,9 +5,9 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  * `createInboxHandler`. No CSS framework: it brings its own small stylesheet,
  * themed with `--oc-*` variables.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, } from "react";
 import { useTitleCount } from "./browser.js";
-import { activityOf, chatKey, isOnline } from "./inbox-state.js";
+import { activityOf, chatKey, isOnline, matchesSearch, } from "./inbox-state.js";
 import { useInbox, } from "./use-inbox.js";
 export { useInbox };
 export { useInboxAlerts } from "./use-inbox-alerts.js";
@@ -22,18 +22,105 @@ export function Inbox({ theme = "auto", accentColor, aiLabel = "Assistant", titl
     // Kept per chat here, so switching chats loses neither.
     const [drafts, setDrafts] = useState({});
     const [notices, setNotices] = useState({});
+    const [query, setQuery] = useState("");
+    const [checked, setChecked] = useState(() => new Set());
+    const [bulk, setBulk] = useState("no");
+    const [bulkTranscript, setBulkTranscript] = useState(false);
+    const [bulkNotice, setBulkNotice] = useState(null);
     useTitleCount(titleCount ? inbox.needsReplyCount : 0);
     const labels = new Map(inbox.sources.map((s) => [s.id, s.label]));
     const several = inbox.sources.length > 1;
     const broken = inbox.sources.filter((s) => !s.ok);
-    return (_jsxs("div", { className: className ? `oc-inbox ${className}` : "oc-inbox", "data-theme": theme, style: { ...(accentColor ? { "--oc-accent": accentColor } : {}), ...style }, children: [_jsx("style", { children: STYLES }), _jsxs("div", { className: "oc-layout", "data-selected": inbox.selectedKey ? "true" : "false", children: [_jsxs("section", { className: "oc-list", "aria-label": "Chats", children: [_jsxs("header", { className: "oc-toolbar", children: [_jsx("div", { className: "oc-filters", role: "group", "aria-label": "Filter chats", children: FILTERS.map(([id, label]) => (_jsxs("button", { type: "button", className: "oc-chip", "aria-pressed": inbox.filter === id, onClick: () => inbox.setFilter(id), children: [label, id === "needs-reply" && inbox.needsReplyCount > 0 && (_jsx("span", { className: "oc-count", children: inbox.needsReplyCount }))] }, id))) }), _jsxs("div", { className: "oc-tools", children: [several && (_jsxs("select", { className: "oc-select", "aria-label": "Source", value: inbox.sourceFilter ?? "", onChange: (e) => inbox.setSourceFilter(e.target.value || null), children: [_jsx("option", { value: "", children: "All sources" }), inbox.sources.map((s) => (_jsx("option", { value: s.id, children: s.label }, s.id)))] })), _jsx("button", { type: "button", className: "oc-link", onClick: inbox.toggleMute, children: inbox.muted ? "Sound off" : "Sound on" }), inbox.notifications === "default" && (_jsx("button", { type: "button", className: "oc-link", onClick: inbox.enableNotifications, children: "Turn on notifications" }))] })] }), inbox.error && (_jsx("div", { className: "oc-banner", role: "alert", children: inbox.error })), broken.map((s) => (_jsxs("div", { className: "oc-banner", role: "alert", children: [s.label, ": ", s.error ?? "unavailable"] }, s.id))), _jsx("ul", { className: "oc-rows", children: inbox.chats.map((chat) => (_jsx(Row, { chat: chat, selected: chatKey(chat) === inbox.selectedKey, unread: inbox.isUnread(chat), sourceLabel: several ? (labels.get(chat.source) ?? chat.source) : undefined, now: inbox.now(), onSelect: () => inbox.select(chatKey(chat)) }, chatKey(chat)))) }), inbox.chats.length === 0 && !inbox.error && (_jsx("p", { className: "oc-empty", children: inbox.loaded ? "No chats here." : "Loading…" })), inbox.hasMore && (_jsx("button", { type: "button", className: "oc-more", disabled: inbox.loadingMore, onClick: inbox.loadMore, children: inbox.loadingMore ? "Loading…" : "Load more" }))] }), inbox.selectedKey ? (_jsx(Thread
+    const chats = useMemo(() => inbox.chats.filter((c) => matchesSearch(c, query)), [inbox.chats, query]);
+    const closableKeys = useMemo(() => chats.filter((c) => c.status !== "closed").map(chatKey), [chats]);
+    // Drop ticks that left the list (filter, search, or a close).
+    useEffect(() => {
+        setChecked((prev) => {
+            const keep = new Set(closableKeys);
+            let changed = false;
+            const next = new Set();
+            for (const key of prev) {
+                if (keep.has(key))
+                    next.add(key);
+                else
+                    changed = true;
+            }
+            return changed ? next : prev;
+        });
+    }, [closableKeys]);
+    // A new filter or source: clear the selection so Close doesn't hit hidden chats.
+    useEffect(() => {
+        setChecked(new Set());
+        setBulk("no");
+        setBulkNotice(null);
+    }, [inbox.filter, inbox.sourceFilter]);
+    function toggleCheck(key, on) {
+        setChecked((prev) => {
+            const next = new Set(prev);
+            if (on)
+                next.add(key);
+            else
+                next.delete(key);
+            return next;
+        });
+    }
+    function toggleAll(on) {
+        setChecked(on ? new Set(closableKeys) : new Set());
+    }
+    async function closeSelected() {
+        const keys = [...checked];
+        if (keys.length === 0)
+            return;
+        setBulk("working");
+        setBulkNotice(null);
+        let failed = 0;
+        for (const key of keys) {
+            try {
+                await inbox.closeChat(key, bulkTranscript);
+                setChecked((prev) => {
+                    const next = new Set(prev);
+                    next.delete(key);
+                    return next;
+                });
+            }
+            catch {
+                failed++;
+            }
+        }
+        setBulk("no");
+        setBulkTranscript(false);
+        if (failed > 0) {
+            setBulkNotice({
+                text: failed === keys.length
+                    ? `Couldn't close ${failed === 1 ? "that chat" : `any of the ${failed} chats`}.`
+                    : `Closed ${keys.length - failed}; ${failed} failed.`,
+                failed: true,
+            });
+        }
+    }
+    const selectedCount = checked.size;
+    const allChecked = closableKeys.length > 0 && selectedCount === closableKeys.length;
+    return (_jsxs("div", { className: className ? `oc-inbox ${className}` : "oc-inbox", "data-theme": theme, style: { ...(accentColor ? { "--oc-accent": accentColor } : {}), ...style }, children: [_jsx("style", { children: STYLES }), _jsxs("div", { className: "oc-layout", "data-selected": inbox.selectedKey ? "true" : "false", children: [_jsxs("section", { className: "oc-list", "aria-label": "Chats", children: [_jsxs("header", { className: "oc-toolbar", children: [_jsx("div", { className: "oc-filters", role: "group", "aria-label": "Filter chats", children: FILTERS.map(([id, label]) => (_jsxs("button", { type: "button", className: "oc-chip", "aria-pressed": inbox.filter === id, onClick: () => inbox.setFilter(id), children: [label, id === "needs-reply" && inbox.needsReplyCount > 0 && (_jsx("span", { className: "oc-count", children: inbox.needsReplyCount }))] }, id))) }), _jsxs("label", { className: "oc-search-wrap", children: [_jsx("span", { className: "oc-sr", children: "Search chats" }), _jsx("input", { type: "search", className: "oc-search", placeholder: "Search name, email or message", value: query, onChange: (e) => setQuery(e.target.value) })] }), _jsxs("div", { className: "oc-tools", children: [several && (_jsxs("select", { className: "oc-select", "aria-label": "Source", value: inbox.sourceFilter ?? "", onChange: (e) => inbox.setSourceFilter(e.target.value || null), children: [_jsx("option", { value: "", children: "All sources" }), inbox.sources.map((s) => (_jsx("option", { value: s.id, children: s.label }, s.id)))] })), _jsx("button", { type: "button", className: "oc-link", onClick: inbox.toggleMute, children: inbox.muted ? "Sound off" : "Sound on" }), inbox.notifications === "default" && (_jsx("button", { type: "button", className: "oc-link", onClick: inbox.enableNotifications, children: "Turn on notifications" }))] })] }), closableKeys.length > 0 && (_jsxs("div", { className: "oc-bulkbar", children: [_jsxs("label", { className: "oc-bulk-all", children: [_jsx("input", { type: "checkbox", checked: allChecked, disabled: bulk === "working", onChange: (e) => toggleAll(e.target.checked) }), " ", selectedCount > 0 ? `${selectedCount} selected` : "Select"] }), selectedCount > 0 && bulk === "no" && (_jsx("button", { type: "button", className: "oc-button oc-danger", onClick: () => setBulk("asking"), children: "Close selected" })), selectedCount > 0 && bulk === "no" && (_jsx("button", { type: "button", className: "oc-link", onClick: () => toggleAll(false), children: "Clear" }))] })), bulk !== "no" && selectedCount > 0 && (_jsxs("div", { className: "oc-confirm", children: [_jsxs("label", { children: [_jsx("input", { type: "checkbox", checked: bulkTranscript, disabled: bulk === "working", onChange: (e) => setBulkTranscript(e.target.checked) }), " ", "Email each visitor a transcript"] }), _jsxs("span", { className: "oc-confirm-actions", children: [_jsx("button", { type: "button", className: "oc-link", disabled: bulk === "working", onClick: () => {
+                                                    setBulk("no");
+                                                    setBulkTranscript(false);
+                                                }, children: "Cancel" }), _jsx("button", { type: "button", className: "oc-button oc-danger", disabled: bulk === "working", onClick: () => void closeSelected(), children: bulk === "working"
+                                                    ? "Closing…"
+                                                    : `Close ${selectedCount} chat${selectedCount === 1 ? "" : "s"}` })] })] })), inbox.error && (_jsx("div", { className: "oc-banner", role: "alert", children: inbox.error })), bulkNotice && (_jsx("div", { className: "oc-banner", role: "alert", children: bulkNotice.text })), broken.map((s) => (_jsxs("div", { className: "oc-banner", role: "alert", children: [s.label, ": ", s.error ?? "unavailable"] }, s.id))), _jsx("ul", { className: "oc-rows", children: chats.map((chat) => {
+                                    const key = chatKey(chat);
+                                    return (_jsx(Row, { chat: chat, selected: key === inbox.selectedKey, unread: inbox.isUnread(chat), sourceLabel: several ? (labels.get(chat.source) ?? chat.source) : undefined, now: inbox.now(), checked: checked.has(key), checkDisabled: bulk === "working", onToggleCheck: (on) => toggleCheck(key, on), onSelect: () => inbox.select(key) }, key));
+                                }) }), chats.length === 0 && !inbox.error && (_jsx("p", { className: "oc-empty", children: !inbox.loaded
+                                    ? "Loading…"
+                                    : query.trim()
+                                        ? "No chats match."
+                                        : "No chats here." })), inbox.hasMore && (_jsx("button", { type: "button", className: "oc-more", disabled: inbox.loadingMore, onClick: inbox.loadMore, children: inbox.loadingMore ? "Loading…" : "Load more" }))] }), inbox.selectedKey ? (_jsx(Thread
                     // A fresh thread per chat, so nothing carries over from the last one.
                     , { chatId: inbox.selectedKey, inbox: inbox, aiLabel: aiLabel, draft: drafts[inbox.selectedKey] ?? "", setDraft: (key, text) => setDrafts((d) => ({ ...d, [key]: text })), notice: notices[inbox.selectedKey] ?? null, setNotice: (key, notice) => setNotices((n) => ({ ...n, [key]: notice })), renderContext: renderContext }, inbox.selectedKey)) : (_jsx("section", { className: "oc-thread oc-placeholder", children: _jsx("p", { className: "oc-empty", children: "Choose a chat to read and reply." }) }))] })] }));
 }
-function Row({ chat, selected, unread, sourceLabel, now, onSelect, }) {
+function Row({ chat, selected, unread, sourceLabel, now, checked, checkDisabled, onToggleCheck, onSelect, }) {
     const last = chat.lastMessage;
     const prefix = last?.role === "agent" ? "Team: " : last?.role === "ai" ? "AI: " : "";
-    return (_jsx("li", { children: _jsxs("button", { type: "button", className: "oc-row", "aria-current": selected ? "true" : undefined, "data-unread": unread, onClick: onSelect, children: [_jsxs("span", { className: "oc-row-top", children: [chat.status !== "closed" && isOnline(chat.lastSeenAt, now) && (_jsx("span", { className: "oc-online", role: "img", "aria-label": "Reading now" })), _jsx("span", { className: "oc-name", children: chat.visitor.name }), _jsx("time", { className: "oc-time", children: ago(activityOf(chat), now) })] }), _jsx("span", { className: "oc-preview", children: last ? prefix + last.text : (chat.visitor.topic ?? "No messages yet") }), _jsxs("span", { className: "oc-tags", children: [unread && _jsx("span", { className: "oc-tag oc-tag-new", children: "New" }), chat.needsReply && _jsx("span", { className: "oc-tag oc-tag-wait", children: "Needs reply" }), chat.status === "ai" && _jsx("span", { className: "oc-tag", children: "AI" }), sourceLabel && _jsx("span", { className: "oc-tag", children: sourceLabel })] })] }) }));
+    const closable = chat.status !== "closed";
+    return (_jsxs("li", { className: "oc-item", children: [closable ? (_jsxs("label", { className: "oc-check", children: [_jsxs("span", { className: "oc-sr", children: ["Select ", chat.visitor.name] }), _jsx("input", { type: "checkbox", checked: checked, disabled: checkDisabled, onChange: (e) => onToggleCheck(e.target.checked), onClick: (e) => e.stopPropagation() })] })) : (_jsx("span", { className: "oc-check oc-check-spacer", "aria-hidden": "true" })), _jsxs("button", { type: "button", className: "oc-row", "aria-current": selected ? "true" : undefined, "data-unread": unread, onClick: onSelect, children: [_jsxs("span", { className: "oc-row-top", children: [closable && isOnline(chat.lastSeenAt, now) && (_jsx("span", { className: "oc-online", role: "img", "aria-label": "Reading now" })), _jsx("span", { className: "oc-name", children: chat.visitor.name }), _jsx("time", { className: "oc-time", children: ago(activityOf(chat), now) })] }), _jsx("span", { className: "oc-preview", children: last ? prefix + last.text : (chat.visitor.topic ?? "No messages yet") }), _jsxs("span", { className: "oc-tags", children: [unread && _jsx("span", { className: "oc-tag oc-tag-new", children: "New" }), chat.needsReply && _jsx("span", { className: "oc-tag oc-tag-wait", children: "Needs reply" }), chat.status === "ai" && _jsx("span", { className: "oc-tag", children: "AI" }), sourceLabel && _jsx("span", { className: "oc-tag", children: sourceLabel })] })] })] }));
 }
 function Thread({ chatId, inbox, aiLabel, draft, setDraft, notice, setNotice, renderContext, }) {
     const [closing, setClosing] = useState("no");
@@ -161,18 +248,26 @@ const STYLES = `
 .oc-toolbar{padding:10px;border-bottom:1px solid var(--oc-border);display:flex;flex-direction:column;gap:8px;}
 .oc-filters{display:flex;flex-wrap:wrap;gap:6px;}
 .oc-tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;}
-.oc-inbox button,.oc-inbox select,.oc-inbox textarea{font:inherit;color:inherit;}
+.oc-inbox button,.oc-inbox select,.oc-inbox textarea,.oc-inbox input{font:inherit;color:inherit;}
 .oc-inbox button{cursor:pointer;}
 .oc-inbox button:disabled{cursor:default;opacity:.55;}
-.oc-inbox button:focus-visible,.oc-inbox a:focus-visible,.oc-inbox select:focus-visible,.oc-inbox textarea:focus-visible{outline:2px solid var(--oc-accent);outline-offset:1px;}
+.oc-inbox button:focus-visible,.oc-inbox a:focus-visible,.oc-inbox select:focus-visible,.oc-inbox textarea:focus-visible,.oc-inbox input:focus-visible{outline:2px solid var(--oc-accent);outline-offset:1px;}
 .oc-chip{border:1px solid var(--oc-border);background:transparent;border-radius:999px;padding:4px 11px;font-size:13px;}
 .oc-inbox .oc-chip[aria-pressed="true"]{background:var(--oc-accent);border-color:var(--oc-accent);color:var(--oc-accent-text);}
 .oc-count{display:inline-block;margin-left:6px;min-width:18px;padding:0 5px;border-radius:999px;background:#dc2626;color:#fff;font-size:11px;font-weight:700;}
 .oc-select{border:1px solid var(--oc-border);background:var(--oc-bg);border-radius:8px;padding:3px 6px;font-size:13px;}
+.oc-search-wrap{display:block;}
+.oc-search{width:100%;border:1px solid var(--oc-border);background:var(--oc-bg);border-radius:8px;padding:7px 10px;font-size:13px;}
+.oc-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
 .oc-inbox .oc-link{background:none;border:0;padding:2px 0;color:var(--oc-muted);text-decoration:underline;font-size:13px;}
+.oc-bulkbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--oc-border);background:var(--oc-panel);font-size:13px;}
+.oc-bulk-all{display:flex;align-items:center;gap:8px;margin-right:auto;}
 .oc-rows{list-style:none;margin:0;padding:0;overflow-y:auto;flex:0 1 auto;}
-.oc-row{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--oc-border);padding:10px 12px;}
-.oc-row:hover,.oc-row[aria-current="true"]{background:var(--oc-hover);}
+.oc-item{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch;border-bottom:1px solid var(--oc-border);}
+.oc-check{display:flex;align-items:center;padding:0 2px 0 10px;margin:0;}
+.oc-check-spacer{width:18px;padding-left:10px;}
+.oc-row{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;background:transparent;border:0;padding:10px 12px 10px 8px;}
+.oc-item:hover,.oc-item:has(.oc-row[aria-current="true"]){background:var(--oc-hover);}
 .oc-row[aria-current="true"]{box-shadow:inset 3px 0 0 var(--oc-accent);}
 .oc-row-top{display:flex;align-items:center;gap:6px;}
 .oc-row .oc-name{flex:1;font-weight:500;}
@@ -233,6 +328,6 @@ const STYLES = `
   .oc-head{flex-wrap:wrap;}
   .oc-context{max-height:20%;}
   .oc-message{max-width:90%;}
-  .oc-inbox .oc-input{font-size:16px;}
+  .oc-inbox .oc-input,.oc-inbox .oc-search{font-size:16px;}
 }
 `;

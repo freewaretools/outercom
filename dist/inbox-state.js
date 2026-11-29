@@ -56,6 +56,25 @@ export function matchesFilter(chat, filter) {
         return chat.needsReply;
     return chat.status !== "closed";
 }
+/**
+ * Local list search: name, email, topic and the last-message preview. Empty
+ * query matches everything. Matching is case-insensitive and ignores stray
+ * surrounding spaces.
+ */
+export function matchesSearch(chat, query) {
+    const q = query.trim().toLowerCase();
+    if (!q)
+        return true;
+    const hay = [
+        chat.visitor.name,
+        chat.visitor.email,
+        chat.visitor.topic ?? "",
+        chat.lastMessage?.text ?? "",
+    ]
+        .join("\n")
+        .toLowerCase();
+    return hay.includes(q);
+}
 const MAX_SEEN = 500;
 /**
  * The starting point for a browser that has never opened the inbox: everything
