@@ -31,6 +31,13 @@ export interface ChatEngineOptions {
      */
     aiResumeAfterMs?: number;
     /**
+     * How long after a chat is closed a message from the visitor still reopens it,
+     * in ms. Covers the "oh, one more thing" sent before their widget noticed.
+     * Later messages are kept and relayed, but the chat stays closed. Default: 1
+     * hour. Set `0` to never reopen.
+     */
+    reopenWithinMs?: number;
+    /**
      * How recently a chat's visitor must have been seen (polled) for the chat to
      * count as still active when deciding whether ending one chat should mark the
      * shared topic finished. Chats are often left open in a tab, never closed, so
@@ -45,8 +52,10 @@ export interface ChatEngineOptions {
      */
     sendTranscript?: (session: ChatSession, messages: ChatMessage[]) => Promise<void>;
     /**
-     * Optional hook to email a visitor replies they haven't seen (because they
-     * disconnected). Called by {@link flushUnseen}. Host-provided.
+     * Optional hook to email a visitor replies they haven't seen. Called by
+     * {@link flushUnseen} when they have disconnected, and straight away for a
+     * reply to a closed chat (`session.status` is then `"closed"`). Throw if the
+     * email wasn't sent. Host-provided.
      */
     sendReplyNotification?: (session: ChatSession, unseen: ChatMessage[]) => Promise<void>;
 }
@@ -65,6 +74,7 @@ export declare class ChatEngine {
     private readonly escalationMessage;
     private readonly aiResumeAfterMs;
     private readonly activeWithinMs;
+    private readonly reopenWithinMs;
     /** Threads already unlocked in this process — see {@link ensureThreadOpen}. */
     private readonly ensuredOpen;
     /** In-flight thread revivals, keyed by session id — see {@link reviveThread}. */
@@ -193,6 +203,14 @@ export declare class ChatEngine {
      * Mutates `session` in place so the caller's AI branch sees the new status.
      */
     private maybeResumeAi;
+    /**
+     * Reopen a chat the visitor has written into shortly after it was closed, and
+     * hand it to the team. Returns the note shown to the visitor, or null if it
+     * stays closed (closed too long ago, or ended by the visitor).
+     */
+    private reopenIfRecent;
+    /** Email a reply to a closed chat. False when there is no mailer or it failed. */
+    private emailClosedReply;
     /**
      * Is the AI out of this chat: has a person ever replied, or has it closed?
      * Call it immediately before writing on the AI's behalf.

@@ -95,6 +95,7 @@ import { ChatWidget } from "@freewaretools/outercom/react"
 - **Transcript email** — auto-sent on close, plus an "Email me a copy" button (`renderTranscript` + a host `sendTranscript` hook).
 - **Agent API**: list, read, reply to and close chats over HTTP; Telegram optional.
 - **Notification sounds** — soft Web-Audio "boop" on incoming replies, with mute toggle + unread dot on the launcher.
+- **Closed chats**: a visitor's message within an hour of closing reopens the chat (`reopenWithinMs`). A staff reply in the topic leaves it closed and is emailed through `sendReplyNotification`, which should throw if the email isn't sent.
 - **Reset/abandon** — visitor reset posts a notice into the topic and closes it, so agents don't reply into a dead chat.
 
 ## Answering without Telegram: the agent API and inbox backend

@@ -1,6 +1,6 @@
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { ChatEngine, ChatSessionClosed } from "../src/engine.ts"
+import { ChatEngine, ChatSessionClosed, type ChatEngineOptions } from "../src/engine.ts"
 import { InMemoryStorage } from "../src/storage.ts"
 import { checkChatStorage } from "../src/testing.ts"
 import type { AIProvider, AIReply, ChatEvent } from "../src/types.ts"
@@ -231,6 +231,79 @@ test("a thread reply to a closed chat leaves it closed and says so", async () =>
   assert.equal((await engine.getConversation(sessionId)).session.status, "closed")
   assert.match(transport.sent.at(-1)!.text, /This chat is closed/)
 })
+
+const HOUR = 60 * 60_000
+
+/** A closed chat that a person had answered, `ago` ms in the past. */
+async function closedChat(t: TestContext, ago: number, opts: Partial<ChatEngineOptions> = {}) {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000_000 })
+  const transport = new FakeTransport()
+  const ai = new FakeAI()
+  const engine = new ChatEngine({ storage: new InMemoryStorage(), transport, ai, ...opts })
+  const { sessionId } = await engine.startSession(visitor)
+  await settle()
+  await engine.closeSession(sessionId)
+  t.mock.timers.setTime(1_000_000_000 + ago)
+  return { engine, transport, ai, sessionId }
+}
+
+test("a visitor message soon after closing reopens the chat for the team", async (t) => {
+  // Past the 10 min AI-resume window: reopening must still leave it to a person.
+  const { engine, transport, ai, sessionId } = await closedChat(t, HOUR - 1)
+  const result = await engine.handleVisitorMessage(sessionId, "one more thing")
+
+  assert.equal(result.session.status, "live")
+  assert.equal(ai.calls, 0)
+  assert.match(result.newMessages[0].text, /reopened/)
+  const { messages } = await engine.getConversation(sessionId)
+  assert.deepEqual(messages.map((m) => m.role), ["system", "system", "visitor"])
+  assert.equal(transport.reopened.at(-1)?.name, "Ada · ada@example.com")
+  assert.ok(transport.sent.some((s) => /Chat reopened/.test(s.text)))
+})
+
+for (const [name, ago, opts] of [
+  ["an hour or more after closing", HOUR, {}],
+  ["when reopening is turned off", 1, { reopenWithinMs: 0 }],
+] as const) {
+  test(`a visitor message ${name} is kept but leaves the chat closed`, async (t) => {
+    const { engine, sessionId } = await closedChat(t, ago, opts)
+    const result = await engine.handleVisitorMessage(sessionId, "hello again")
+
+    assert.equal(result.session.status, "closed")
+    assert.deepEqual(result.newMessages, [])
+    assert.equal((await engine.getConversation(sessionId)).messages.at(-1)?.text, "hello again")
+  })
+}
+
+test("a chat the visitor ended is not reopened", async () => {
+  const engine = new ChatEngine({ storage: new InMemoryStorage() })
+  const { sessionId } = await engine.startSession(visitor)
+  await engine.abandonSession(sessionId)
+  const result = await engine.handleVisitorMessage(sessionId, "stray")
+  assert.equal(result.session.status, "closed")
+})
+
+for (const [name, fails, expected] of [
+  ["is emailed", false, /was emailed to ada@example.com/],
+  ["says so when the email fails", true, /may not see that reply/],
+] as const) {
+  test(`a thread reply to a closed chat ${name}`, async (t) => {
+    t.mock.method(console, "error", () => {})
+    const mails: Array<{ status: string; texts: string[] }> = []
+    const { engine, transport, sessionId } = await closedChat(t, 30 * 24 * HOUR, {
+      sendReplyNotification: async (session, unseen) => {
+        if (fails) throw new Error("mailer down")
+        mails.push({ status: session.status, texts: unseen.map((m) => m.text) })
+      },
+    })
+    transport.parseUpdate = () => ({ threadId: "1", text: "following up" })
+    await engine.handleWebhookUpdate({})
+
+    assert.deepEqual(mails, fails ? [] : [{ status: "closed", texts: ["following up"] }])
+    assert.equal((await engine.getConversation(sessionId)).session.status, "closed")
+    assert.match(transport.sent.at(-1)!.text, expected)
+  })
+}
 
 test("a chat closed while an agent reply is saved stays closed", async () => {
   class ClosesOnAppend extends InMemoryStorage {

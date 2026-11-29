@@ -8,8 +8,8 @@ major version is `0`, breaking changes ship in minor releases.
 ## [0.9.0] - unreleased
 
 The server half of a web inbox: answer chats without Telegram. The inbox UI
-follows in a later release. A host that mounts nothing new keeps its current
-behaviour, apart from the fix below.
+follows in a later release. Check the changes to closed chats below before
+upgrading, and make `sendReplyNotification` throw when an email isn't sent.
 
 ### Added
 
@@ -23,6 +23,8 @@ behaviour, apart from the fix below.
   `hasReplyEmail`; `ChatSessionClosed` and `ChatListUnsupported` errors.
 - `closeSession(id, { sendTranscript: false })`.
 - `onEvent` engine option, for a host's own alerts.
+- A visitor's message within an hour of a chat being closed reopens it
+  (`reopenWithinMs`; `0` to turn off).
 - Optional `ChatStorage.listSessions` (no schema change). `InMemoryStorage`
   implements it. Order by latest message, not `updatedAt`.
 - `@freewaretools/outercom/testing`: `checkChatStorage` for storage adapters.
@@ -37,8 +39,9 @@ behaviour, apart from the fix below.
   after the chat closed, was still posted, and could set a closed chat back to
   live. It is now dropped.
 - A reply typed in the transport thread of a closed chat set it back to live. The
-  chat now stays closed and the thread is told the visitor may not see the reply.
-  `flushUnseen` no longer emails such a reply.
+  chat now stays closed. The reply is emailed straight away through
+  `sendReplyNotification`, and the thread is told whether it was. Without that
+  hook the thread is told the visitor may not see it.
 
 ## [0.8.0] — 2026-11-10
 
