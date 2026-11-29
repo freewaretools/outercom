@@ -5,7 +5,7 @@
  * permission has been given, desktop notifications.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { showChatNotifications, useBoop, useTitleCount } from "./browser.js";
+import { claimSound, showChatNotifications, useBoop, useTitleCount } from "./browser.js";
 import { chatKey, newlyWaiting } from "./inbox-state.js";
 const REQUEST_TIMEOUT_MS = 20_000;
 /** @returns how many chats are waiting for a person. */
@@ -55,7 +55,7 @@ export function useInboxAlerts(options = {}) {
             /* storage blocked */
         }
         if (!muted)
-            boop();
+            boop(() => claimSound(storageKey, news));
         showChatNotifications(news.map((c) => ({ key: chatKey(c), title: c.visitor.name, body: c.lastMessage?.text })), (key) => onOpenRef.current?.(key));
         return true;
     }, [apiBase, storageKey, boop]);

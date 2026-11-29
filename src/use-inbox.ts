@@ -22,7 +22,7 @@ import {
   type ReadState,
 } from "./inbox-state.js"
 import type { InboxSourceState } from "./inbox-handler"
-import { showChatNotifications, useBoop, usePageVisible } from "./browser.js"
+import { claimSound, showChatNotifications, useBoop, usePageVisible } from "./browser.js"
 import type { ChatMessage, ChatStatus } from "./types"
 
 export interface UseInboxOptions {
@@ -167,12 +167,12 @@ export function useInbox(options: UseInboxOptions = {}) {
 
   const alertFor = useCallback((chats: InboxItem[]) => {
     if (chats.length === 0) return
-    if (!mutedRef.current) boop()
+    if (!mutedRef.current) boop(() => claimSound(storageKey, chats))
     showChatNotifications(
       chats.map((c) => ({ key: chatKey(c), title: c.visitor.name, body: c.lastMessage?.text })),
       select
     )
-  }, [boop, select])
+  }, [boop, select, storageKey])
 
   // --- loading ---------------------------------------------------------------
 

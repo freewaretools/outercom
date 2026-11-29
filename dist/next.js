@@ -86,14 +86,21 @@ async function handleChat(getEngine, req, options) {
             }
             if (!(await options.resolveVisitor(req)))
                 return json({ error: "unauthorized" }, 401);
-            const sessionId = await options.resumeSession(req);
-            if (!sessionId)
+            const ownedId = await options.resumeSession(req);
+            const owned = ownedId ? await openChat(engine, ownedId) : null;
+            if (!owned)
                 return json({ sessionId: null });
-            const { session } = await engine.getConversation(sessionId);
-            if (session.status === "closed")
-                return json({ sessionId: null });
+            // The widget keeps the chat it is on unless the account's one is newer:
+            // the host may not have recorded it.
+            const { sessionId: currentId } = body;
+            let chosen = owned;
+            if (typeof currentId === "string" && currentId && currentId !== owned.sessionId) {
+                const current = await openChat(engine, currentId);
+                if (current && current.activeAt >= owned.activeAt)
+                    chosen = current;
+            }
             // `seenAt`: replies after this haven't been on any of their screens.
-            return json({ sessionId, seenAt: session.lastSeenAt ?? 0 });
+            return json({ sessionId: chosen.sessionId, seenAt: chosen.seenAt });
         }
         if (action === "send") {
             const { sessionId, text } = body;
@@ -129,6 +136,21 @@ async function handleChat(getEngine, req, options) {
             return json({ error: "session not found" }, 404);
         console.error("[chatkit] chat route error:", err);
         return json({ error: "internal error" }, 500);
+    }
+}
+/** A chat that exists and isn't closed, with when it was last written in. */
+async function openChat(engine, sessionId) {
+    try {
+        const { session, messages } = await engine.getConversation(sessionId);
+        if (session.status === "closed")
+            return null;
+        const activeAt = messages.reduce((at, m) => Math.max(at, m.createdAt), session.createdAt);
+        return { sessionId, activeAt, seenAt: session.lastSeenAt ?? 0 };
+    }
+    catch (err) {
+        if (err instanceof ChatSessionNotFound)
+            return null;
+        throw err;
     }
 }
 async function handlePoll(getEngine, req) {

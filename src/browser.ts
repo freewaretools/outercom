@@ -1,5 +1,6 @@
 /** Browser behaviour shared by the widget, the inbox and the inbox alerts. */
 import { useCallback, useEffect, useRef, useState } from "react"
+import { recordSounded, type InboxItem } from "./inbox-state.js"
 import { playBoop } from "./sound.js"
 
 /** Whether the tab is showing. True until the browser says otherwise. */
@@ -14,13 +15,43 @@ export function usePageVisible(): boolean {
   return visible
 }
 
+/** Is someone likely looking: the tab showing, in the window being used. */
+export function isAttended(): boolean {
+  return !document.hidden && document.hasFocus()
+}
+
+/** {@link isAttended}, kept up to date. */
+export function usePageAttended(): boolean {
+  const [attended, setAttended] = useState(true)
+  useEffect(() => {
+    const update = () => setAttended(isAttended())
+    update()
+    const events = ["focus", "blur"] as const
+    events.forEach((e) => window.addEventListener(e, update))
+    document.addEventListener("visibilitychange", update)
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, update))
+      document.removeEventListener("visibilitychange", update)
+    }
+  }, [])
+  return attended
+}
+
 /** Show "(2) " in front of the page title while `count` is above zero. */
 export function useTitleCount(count: number): void {
   useEffect(() => {
     if (count <= 0) return
     const prefix = `(${count}) `
-    document.title = prefix + document.title
+    // Not on top of another count: two of these would otherwise take turns.
+    const apply = () => {
+      if (!/^\(\d+\) /.test(document.title)) document.title = prefix + document.title
+    }
+    apply()
+    // A client-side router replaces the title on each page.
+    const observer = new MutationObserver(apply)
+    observer.observe(document.head, { subtree: true, childList: true, characterData: true })
     return () => {
+      observer.disconnect()
       if (document.title.startsWith(prefix)) document.title = document.title.slice(prefix.length)
     }
   }, [count])
@@ -28,9 +59,10 @@ export function useTitleCount(count: number): void {
 
 /**
  * The notification sound, once the page allows it: browsers only start audio
- * after a tap or key press, so this listens for one.
+ * after a tap or key press, so this listens for one. `claim` is asked only when
+ * this tab can play it, and returning false keeps it quiet.
  */
-export function useBoop(): () => void {
+export function useBoop(): (claim?: () => boolean) => void {
   const audioRef = useRef<AudioContext | null>(null)
   useEffect(() => {
     const arm = () => {
@@ -48,10 +80,25 @@ export function useBoop(): () => void {
       window.removeEventListener("keydown", arm)
     }
   }, [])
-  return useCallback(() => {
+  return useCallback((claim?: () => boolean) => {
     const ctx = audioRef.current
-    if (ctx?.state === "running") playBoop(ctx)
+    if (ctx?.state === "running" && (claim?.() ?? true)) playBoop(ctx)
   }, [])
+}
+
+/**
+ * One sound per waiting chat across every open tab: true if one of these hasn't
+ * been sounded yet, and records them all as sounded.
+ */
+export function claimSound(storageKey: string, chats: InboxItem[]): boolean {
+  try {
+    const key = `${storageKey}:sounded`
+    const { fresh, record } = recordSounded(localStorage.getItem(key), chats)
+    localStorage.setItem(key, record)
+    return fresh
+  } catch {
+    return true // storage blocked: each tab sounds for itself
+  }
 }
 
 /**

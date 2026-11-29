@@ -6,7 +6,7 @@
  * permission has been given, desktop notifications.
  */
 import { useCallback, useEffect, useRef, useState } from "react"
-import { showChatNotifications, useBoop, useTitleCount } from "./browser.js"
+import { claimSound, showChatNotifications, useBoop, useTitleCount } from "./browser.js"
 import { chatKey, newlyWaiting, type InboxListResponse } from "./inbox-state.js"
 
 export interface UseInboxAlertsOptions {
@@ -74,7 +74,7 @@ export function useInboxAlerts(options: UseInboxAlertsOptions = {}): number {
     } catch {
       /* storage blocked */
     }
-    if (!muted) boop()
+    if (!muted) boop(() => claimSound(storageKey, news))
     showChatNotifications(
       news.map((c) => ({ key: chatKey(c), title: c.visitor.name, body: c.lastMessage?.text })),
       (key) => onOpenRef.current?.(key)

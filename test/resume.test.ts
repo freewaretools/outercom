@@ -77,3 +77,38 @@ test("history adds the visitor's own messages; an ordinary poll leaves them out"
   assert.ok(!(await roles()).includes("visitor"))
   assert.ok((await roles({ history: true })).includes("visitor"))
 })
+
+for (const [name, ownedIsNewer] of [
+  ["keeps the chat the widget is on when it is the newer one", false],
+  ["moves to the account's chat when that one is newer", true],
+] as const) {
+  test(`resume ${name}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 })
+    let owned = ""
+    const { post } = app({ resolveVisitor: async () => visitor, resumeSession: async () => owned })
+    const start = async () => (await post({ action: "start" })).data.sessionId as string
+    const first = await start()
+    t.mock.timers.setTime(2_000_000)
+    const second = await start()
+    owned = ownedIsNewer ? second : first
+    const current = ownedIsNewer ? first : second
+    const { data } = await post({ action: "resume", sessionId: current })
+    assert.equal(data.sessionId, ownedIsNewer ? owned : current)
+  })
+}
+
+test("resume replaces a current chat that is closed or unknown", async () => {
+  let owned = ""
+  const { engine, post } = app({
+    resolveVisitor: async () => visitor,
+    resumeSession: async () => owned,
+  })
+  const old = (await post({ action: "start" })).data.sessionId as string
+  owned = (await post({ action: "start" })).data.sessionId as string
+  await engine.closeSession(old)
+  for (const sessionId of [old, "gone"]) {
+    assert.equal((await post({ action: "resume", sessionId })).data.sessionId, owned)
+  }
+  owned = "gone"
+  assert.deepEqual((await post({ action: "resume" })).data, { sessionId: null })
+})

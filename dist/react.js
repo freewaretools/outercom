@@ -8,7 +8,7 @@ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-run
  * app and point `apiBase` at the routes created with `chatkit/next`.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { usePageVisible, useTitleCount } from "./browser.js";
+import { isAttended, usePageAttended, usePageVisible, useTitleCount } from "./browser.js";
 import { playBoop } from "./sound.js";
 export { playBoop };
 /**
@@ -23,6 +23,7 @@ export function isChatMuted(storageKey = "chatkit:session") {
         return false;
     }
 }
+const RESUME_TIMEOUT_MS = 8_000;
 export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat with us", subtitle: subtitleProp = "We typically reply in a few minutes", greeting: greetingProp, accentColor: accentColorProp = "#0f172a", launcherLabel: launcherLabelProp = "Live Chat", launcherVariant = "accent", aiLabel: aiLabelProp = "Assistant", position: positionProp = "bottom-right", pollIntervalMs = 4000, storageKey = "chatkit:session", configUrl, visitor: visitorProp, hideLauncher = false, open: controlledOpen, onOpenChange, onUnreadChange, openOnReply = false, resume = false, notice, onChatStarted, }) {
     // When configUrl is set, stay hidden until the runtime config says enabled.
     const [enabled, setEnabled] = useState(!configUrl);
@@ -53,8 +54,8 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     const [emailState, setEmailState] = useState("idle");
     const afterRef = useRef(0);
     const seenIds = useRef(new Set());
-    /** Messages the visitor typed into this widget, already on screen. */
-    const sentHere = useRef(new Set());
+    /** Messages typed into this widget and shown, awaiting the server's copy. */
+    const sentHere = useRef(new Map());
     const scrollRef = useRef(null);
     const audioCtxRef = useRef(null);
     const armedRef = useRef(false); // suppress sound/unread on the first (history) sync
@@ -67,6 +68,10 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     sessionRef.current = sessionId;
     /** Until the server has been asked, don't start a chat they may already have. */
     const [resumeChecked, setResumeChecked] = useState(false);
+    const resumeCheckedRef = useRef(false);
+    /** A check is in flight; `resumeChecks` counts the finished ones. */
+    const resumePendingRef = useRef(false);
+    const [resumeChecks, setResumeChecks] = useState(0);
     const busyRef = useRef(busy);
     busyRef.current = busy;
     /** Holds the time of the newest staff reply the visitor has had on screen. */
@@ -74,6 +79,7 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     /** Staff replies not yet on screen. */
     const [pending, setPending] = useState(0);
     const visible = usePageVisible();
+    const attended = usePageAttended();
     const setOpenRef = useRef(setOpen);
     setOpenRef.current = setOpen;
     const openOnReplyRef = useRef(openOnReply);
@@ -188,23 +194,30 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
         };
     }, [configUrl]);
     const mergeMessages = useCallback((incoming, notify = false) => {
-        const fresh = incoming.filter((m) => !seenIds.current.has(m.id) &&
-            // The server's copy of a message already shown as it was sent.
-            !(m.role === "visitor" && !m.id.startsWith("local-") && sentHere.current.has(m.text)));
-        for (const m of fresh) {
-            if (m.id.startsWith("local-"))
-                sentHere.current.add(m.text);
-        }
-        if (fresh.length === 0)
-            return;
-        let gotIncoming = false;
-        for (const m of fresh) {
+        const fresh = incoming.filter((m) => {
+            if (seenIds.current.has(m.id))
+                return false;
             seenIds.current.add(m.id);
+            // The browser's clock mustn't move where the next poll starts.
+            if (m.id.startsWith("local-")) {
+                sentHere.current.set(m.text, (sentHere.current.get(m.text) ?? 0) + 1);
+                return true;
+            }
             if (m.createdAt > afterRef.current)
                 afterRef.current = m.createdAt;
-            if (m.role === "ai" || m.role === "agent")
-                gotIncoming = true;
-        }
+            if (m.role !== "visitor")
+                return true;
+            // Drop one server copy for each message shown as it was sent. Any other
+            // came from the visitor's other device.
+            const waiting = sentHere.current.get(m.text) ?? 0;
+            if (waiting === 0)
+                return true;
+            sentHere.current.set(m.text, waiting - 1);
+            return false;
+        });
+        if (fresh.length === 0)
+            return;
+        const gotIncoming = fresh.some((m) => m.role === "ai" || m.role === "agent");
         setMessages((prev) => [...prev, ...fresh].sort((a, b) => a.createdAt - b.createdAt));
         if (notify && gotIncoming) {
             if (!mutedRef.current)
@@ -218,32 +231,35 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     function announce(replies) {
         if (!openOnReplyRef.current || replies === 0)
             return;
-        if (openRef.current && !document.hidden)
+        if (openRef.current && isAttended())
             return;
         setPending((n) => n + replies);
         if (!openRef.current)
             setOpenRef.current(true);
     }
-    // A reply is seen once the panel is open in a tab that's showing.
+    // A reply is seen once the panel is open in the window being used.
     useEffect(() => {
-        if (!open || !visible)
+        if (!open || !isAttended())
             return;
         setPending(0);
         const latest = latestReply(messages);
-        if (latest > (readSeen(seenKey) ?? -1))
+        if (latest > 0 && latest > (readSeen(seenKey) ?? -1))
             writeSeen(seenKey, latest);
-    }, [open, visible, messages, seenKey]);
+    }, [open, attended, messages, seenKey]);
     const poll = useCallback(async () => {
         if (!sessionId)
             return;
         try {
             // `seen` tells the server whether this counts as the visitor reading, so
             // a reply nobody saw can still be emailed.
-            const seen = openRef.current && !document.hidden ? 1 : 0;
-            // Showing the chat from scratch (a reload, another device): fetch the
-            // visitor's side of it too.
-            const whole = !armedRef.current && seenIds.current.size === 0 ? "&history=1" : "";
-            const res = await fetch(`${apiBase}/poll?sessionId=${encodeURIComponent(sessionId)}&after=${afterRef.current}&seen=${seen}${whole}`);
+            const seen = openRef.current && isAttended() ? 1 : 0;
+            // Until one sync has worked, ask for the whole chat. The visitor's side is
+            // wanted then (a reload, another device), and always when the chat is
+            // shared between devices.
+            const synced = armedRef.current;
+            const after = synced ? afterRef.current : 0;
+            const whole = resume || !synced ? "&history=1" : "";
+            const res = await fetch(`${apiBase}/poll?sessionId=${encodeURIComponent(sessionId)}&after=${after}&seen=${seen}${whole}`);
             if (!res.ok)
                 return;
             const data = (await res.json());
@@ -265,7 +281,7 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
                 return;
             }
             const missed = data.messages.filter((m) => m.role === "agent" && m.createdAt > last).length;
-            if (missed > 0 && !(openRef.current && !document.hidden)) {
+            if (missed > 0 && !(openRef.current && isAttended())) {
                 setUnread(!openRef.current);
                 announce(missed);
             }
@@ -273,7 +289,8 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
         catch {
             /* transient network error — next tick retries */
         }
-    }, [apiBase, sessionId, mergeMessages, seenKey]);
+    }, [apiBase, sessionId, mergeMessages, seenKey, resume]);
+    const hasVisitor = !!visitorProp;
     // Poll while a chat is active. Runs even when the bubble is closed (a slower
     // heartbeat) so the server knows the visitor is still present (last-seen) and
     // can show the unread dot / play a sound on incoming replies. When the tab is
@@ -281,44 +298,65 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     useEffect(() => {
         if (phase !== "chat" || !sessionId || status === "closed")
             return;
+        // What has been read on other devices is needed before the first sync.
+        if (resume && hasVisitor && !resumeChecked)
+            return;
         poll();
         const interval = open ? pollIntervalMs : Math.max(pollIntervalMs * 6, 20000);
         const t = setInterval(poll, interval);
         return () => clearInterval(t);
-        // `visible`: check straight away on coming back to the tab.
-    }, [open, visible, phase, sessionId, status, pollIntervalMs, poll]);
+        // `visible`, `attended`: check straight away on coming back.
+    }, [open, visible, attended, phase, sessionId, status, pollIntervalMs, poll, resume, hasVisitor, resumeChecked]);
     // Pick up the visitor's open chat if it isn't the one remembered here.
     useEffect(() => {
-        if (!resume || !visitorProp || !enabled || !visible)
+        if (!resume || !visitorProp || !enabled)
+            return;
+        // The first check runs even in a hidden tab: polling waits for it.
+        if (!visible && resumeCheckedRef.current)
             return;
         let cancelled = false;
+        resumePendingRef.current = true;
         void (async () => {
+            const asked = sessionRef.current ?? storedSessionId(storageKey);
             try {
                 const res = await fetch(apiBase, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "resume" }),
+                    body: JSON.stringify({ action: "resume", ...(asked ? { sessionId: asked } : {}) }),
+                    // A request that never answers mustn't keep the chat from starting.
+                    signal: AbortSignal.timeout(RESUME_TIMEOUT_MS),
                 });
                 if (!res.ok)
                     return;
                 const data = (await res.json());
                 // Not while a message is on its way, or a chat is being started.
-                if (cancelled || busyRef.current || startingRef.current)
+                if (cancelled || busyRef.current || startingRef.current || !data.sessionId)
                     return;
-                if (!data.sessionId || data.sessionId === sessionRef.current)
+                // The chat changed while this was in flight.
+                if ((sessionRef.current ?? asked) !== asked)
                     return;
-                adopt(data.sessionId, data.seenAt ?? 0);
+                const seenAt = data.seenAt ?? 0;
+                if (data.sessionId !== asked)
+                    adopt(data.sessionId, seenAt);
+                // Read on another device: not news here.
+                else if (seenAt > (readSeen(seenKey) ?? 0))
+                    writeSeen(seenKey, seenAt);
             }
             catch {
                 /* offline: carry on with what's here */
             }
             finally {
-                if (!cancelled)
+                if (!cancelled) {
+                    resumePendingRef.current = false;
+                    resumeCheckedRef.current = true;
                     setResumeChecked(true);
+                    setResumeChecks((n) => n + 1);
+                }
             }
         })();
         return () => {
             cancelled = true;
+            resumePendingRef.current = false;
         };
         // The visitor object is rebuilt each render; its address is what matters.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -334,7 +372,7 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
             /* ignore */
         }
         seenIds.current = new Set();
-        sentHere.current = new Set();
+        sentHere.current = new Map();
         afterRef.current = 0;
         armedRef.current = false;
         setMessages([]);
@@ -406,14 +444,15 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
     }
     // Auto-start once the panel opens and identity is already known (logged-in).
     useEffect(() => {
-        if (resume && !resumeChecked)
+        // Opening the panel asks again: they may have started a chat elsewhere.
+        if (resume && (!resumeChecked || resumePendingRef.current))
             return;
         if (visitorProp && open && !sessionId && !startingRef.current) {
             void doStart({ name: visitorProp.name, email: visitorProp.email });
         }
         // doStart is stable enough for this guard-driven effect.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [visitorProp, open, sessionId, resume, resumeChecked]);
+    }, [visitorProp, open, sessionId, resume, resumeChecked, resumeChecks]);
     async function sendMessage(e) {
         e.preventDefault();
         const text = input.trim();
@@ -478,7 +517,7 @@ export function ChatWidget({ apiBase = "/api/chat", title: titleProp = "Chat wit
             /* ignore */
         }
         seenIds.current = new Set();
-        sentHere.current = new Set();
+        sentHere.current = new Map();
         afterRef.current = 0;
         armedRef.current = false;
         setMessages([]);
@@ -552,6 +591,15 @@ function localMessage(sessionId, role, text) {
 }
 function isEmail(s) {
     return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s.trim());
+}
+function storedSessionId(storageKey) {
+    try {
+        const raw = localStorage.getItem(storageKey);
+        return raw ? (JSON.parse(raw).sessionId ?? null) : null;
+    }
+    catch {
+        return null;
+    }
 }
 function latestReply(messages) {
     return messages.reduce((at, m) => (m.role === "agent" ? Math.max(at, m.createdAt) : at), 0);

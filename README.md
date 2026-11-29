@@ -91,7 +91,8 @@ import { ChatWidget } from "@freewaretools/outercom/react"
 `<ChatWidget openOnReply />` opens the panel when a person replies, including a
 reply that arrived while the page was closed, and counts replies not yet on
 screen in the tab title. A reply counts as seen once the panel is open in a
-visible tab; until then `flushUnseen` can still email it.
+visible tab in the focused window; until then `flushUnseen` can still email it,
+so someone reading it on a second screen without clicking may get the email too.
 
 ### Signed-in visitors on several devices
 

@@ -5,7 +5,7 @@ All notable changes to `@freewaretools/outercom`.
 This project adheres to [Semantic Versioning](https://semver.org/). While the
 major version is `0`, breaking changes ship in minor releases.
 
-## [0.11.0] - unreleased
+## [0.11.0] - 2026-11-30
 
 ### Added
 
@@ -21,17 +21,20 @@ major version is `0`, breaking changes ship in minor releases.
 
 ### Fixed
 
+- A widget polling with its panel shut still keeps a shared topic open.
+- The inbox's title count survives page changes in a client-side router, and
+  several open tabs make one sound per waiting chat.
 - A chat shown again after a reload now includes the visitor's own messages,
   not only the replies.
 
 ### Changed
 
-- A reply now counts as seen only when the chat is open in a visible tab. A
-  visitor with the page open but the chat shut, or the tab hidden, is emailed
-  by `flushUnseen` like one who left. Update the widget and the server
+- A reply now counts as seen only when the chat is open in a visible tab in the
+  window being used. A visitor with the chat shut, the tab hidden or another
+  window focused is emailed by `flushUnseen` like one who left. Update the widget and the server
   together; older widgets behave as before.
 - The inbox shows "Reading now" or "Away" where it showed "Online" or "Left".
-- `ChatEngine.poll` takes `{ seen }`.
+- `ChatEngine.poll` takes `{ seen, history }`.
 
 ## [0.10.1] - 2026-11-29
 

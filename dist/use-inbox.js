@@ -2,7 +2,7 @@
 /** Everything the inbox screen does, without the markup. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { chatKey, EMPTY_LIST, initialReadState, isUnread, listItems, markRead, matchesFilter, mergePages, newlyWaiting, patchList, wasRefused, } from "./inbox-state.js";
-import { showChatNotifications, useBoop, usePageVisible } from "./browser.js";
+import { claimSound, showChatNotifications, useBoop, usePageVisible } from "./browser.js";
 const OPEN = ["ai", "live"];
 const CLOSED = ["closed"];
 /** Longer than the inbox backend waits for a source (10 s). */
@@ -109,9 +109,9 @@ export function useInbox(options = {}) {
         if (chats.length === 0)
             return;
         if (!mutedRef.current)
-            boop();
+            boop(() => claimSound(storageKey, chats));
         showChatNotifications(chats.map((c) => ({ key: chatKey(c), title: c.visitor.name, body: c.lastMessage?.text })), select);
-    }, [boop, select]);
+    }, [boop, select, storageKey]);
     // --- loading ---------------------------------------------------------------
     const loadList = useCallback(async (kind) => {
         const version = versionRef.current;

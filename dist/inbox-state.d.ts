@@ -57,6 +57,14 @@ export declare function isUnread(state: ReadState | null, chat: InboxItem): bool
 /** Returns the same object when there is nothing new to record. */
 export declare function markRead(state: ReadState, key: string, at: number): ReadState;
 /**
+ * `stored` is what has been sounded so far (JSON, or null). `fresh` says whether
+ * any of `chats` has news since then; `record` is what to store afterwards.
+ */
+export declare function recordSounded(stored: string | null, chats: InboxItem[]): {
+    fresh: boolean;
+    record: string;
+};
+/**
  * Chats that newly need a person: handed over, or written to again while
  * waiting. `alerted` is updated in place, so each is returned once.
  */

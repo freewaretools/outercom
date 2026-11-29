@@ -22,6 +22,12 @@ const CLIENT_ROLES = ["ai", "agent", "system"];
  */
 export class ChatEngine {
     constructor(opts) {
+        /**
+         * When each chat's widget last polled, on screen or not. `lastSeenAt` only
+         * moves while the chat is being read, so on its own it would call a visitor
+         * waiting with the panel shut gone. Per process: after a restart it refills.
+         */
+        this.polledAt = new Map();
         /** Threads already unlocked in this process — see {@link ensureThreadOpen}. */
         this.ensuredOpen = new Set();
         /** In-flight thread revivals, keyed by session id — see {@link reviveThread}. */
@@ -258,6 +264,11 @@ export class ChatEngine {
             after,
             roles: opts.history ? [...CLIENT_ROLES, "visitor"] : CLIENT_ROLES,
         });
+        if (session.status !== "closed") {
+            if (this.polledAt.size >= MAX_ENSURED_THREADS)
+                this.polledAt.clear();
+            this.polledAt.set(sessionId, Date.now());
+        }
         if (session.status !== "closed" && opts.seen !== false) {
             await this.storage.updateSession(sessionId, { lastSeenAt: Date.now() });
         }
@@ -409,7 +420,8 @@ export class ChatEngine {
     /** Is this (other) chat still in use? Recently seen, and not closed. */
     isActive(s) {
         return (s.status !== "closed" &&
-            Date.now() - (s.lastSeenAt ?? s.createdAt) < this.activeWithinMs);
+            Date.now() - Math.max(s.lastSeenAt ?? s.createdAt, this.polledAt.get(s.id) ?? 0) <
+                this.activeWithinMs);
     }
     /**
      * A chat ended: mark its thread finished — unless another chat on the same

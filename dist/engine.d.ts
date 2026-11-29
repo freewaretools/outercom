@@ -67,6 +67,12 @@ export declare class ChatEngine {
     private readonly escalationMessage;
     private readonly aiResumeAfterMs;
     private readonly activeWithinMs;
+    /**
+     * When each chat's widget last polled, on screen or not. `lastSeenAt` only
+     * moves while the chat is being read, so on its own it would call a visitor
+     * waiting with the panel shut gone. Per process: after a restart it refills.
+     */
+    private readonly polledAt;
     /** Threads already unlocked in this process — see {@link ensureThreadOpen}. */
     private readonly ensuredOpen;
     /** In-flight thread revivals, keyed by session id — see {@link reviveThread}. */
